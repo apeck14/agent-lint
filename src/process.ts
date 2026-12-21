@@ -1,13 +1,16 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, parse } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import type { RunResult } from './cli-types.js'
 
+const fromPackage = createRequire(import.meta.url)
+export const TOOL_NAMES = ['oxlint', 'oxfmt', 'knip'] as const
+type ToolName = (typeof TOOL_NAMES)[number]
+
 export function runProcess(command: string, args: string[], cwd: string): Promise<RunResult> {
   return new Promise((resolve) => {
-    const isWindowsCommand = process.platform === 'win32' && /^(?:npm|npx|pnpm|yarn)$/.test(command)
+    const isWindowsCommand = process.platform === 'win32' && /^(?:npm|pnpm|yarn)$/.test(command)
     const executable = isWindowsCommand ? (process.env.ComSpec ?? 'cmd.exe') : command
     const processArgs = isWindowsCommand ? ['/d', '/s', '/c', `${command}.cmd`, ...args] : args
     const child = spawn(executable, processArgs, {
@@ -18,6 +21,7 @@ export function runProcess(command: string, args: string[], cwd: string): Promis
         NO_COLOR: '1'
       },
       shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     })
     const stdout: Buffer[] = []
@@ -38,39 +42,25 @@ export function runProcess(command: string, args: string[], cwd: string): Promis
   })
 }
 
-export function resolvePackageBin(packageName: string, relativeBin: string): string {
-  const fromPackage = createRequire(import.meta.url)
-
-  function packageRoot(require: NodeJS.Require): string {
-    try {
-      return dirname(require.resolve(`${packageName}/package.json`))
-    } catch {
-      let directory = dirname(require.resolve(packageName))
-      const root = parse(directory).root
-      while (directory !== root) {
-        const manifest = join(directory, 'package.json')
-        if (existsSync(manifest)) {
-          try {
-            const parsed = JSON.parse(readFileSync(manifest, 'utf8')) as { name?: string }
-            if (parsed.name === packageName) return directory
-          } catch {
-            // Keep walking; the package resolver already proved the module exists.
-          }
-        }
-        directory = dirname(directory)
-      }
-      throw new Error(`Could not locate the ${packageName} package root`)
-    }
-  }
-
-  return join(packageRoot(fromPackage), relativeBin)
+function resolvePackageBin(name: ToolName): string {
+  // All three pinned tools export dist/index.js. Knip does not export its package.json.
+  const dist = dirname(fromPackage.resolve(name))
+  return fromPackage.resolve(join(dist, '..', 'bin', name === 'knip' ? 'knip.js' : name))
 }
 
-export function runNodePackageBin(
-  packageName: string,
-  relativeBin: string,
-  args: string[],
-  cwd: string
-): Promise<RunResult> {
-  return runProcess(process.execPath, [resolvePackageBin(packageName, relativeBin), ...args], cwd)
+export function runNodePackageBin(name: ToolName, args: string[], cwd: string): Promise<RunResult> {
+  return runProcess(process.execPath, [resolvePackageBin(name), ...args], cwd)
+}
+
+export async function probeTool(name: ToolName, cwd: string, config?: string): Promise<RunResult | undefined> {
+  if (name === 'knip') {
+    // Knip's --version skips its native parser and resolver.
+    resolvePackageBin(name)
+    await import('knip')
+    return
+  }
+  if (!config) return runNodePackageBin(name, ['--version'], cwd)
+  // Load the actual config without scanning the project. Oxfmt reads empty stdin.
+  const probe = name === 'oxlint' ? '--print-config' : '--stdin-filepath=agent-lint-doctor.js'
+  return runNodePackageBin(name, [probe, '--config', config], cwd)
 }

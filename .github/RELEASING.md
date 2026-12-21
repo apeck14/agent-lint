@@ -1,11 +1,7 @@
 # Releasing
 
-1. On `main`, update `package.json` to the next stable version, commit, and push.
-2. Publish a GitHub Release with the matching `vX.Y.Z` tag at that commit.
-3. Check the Publish workflow for the npm result.
+Use an unpublished stable version in `package.json`. Once the commit is on `main`, publish a GitHub Release at that
+commit with the matching `vX.Y.Z` tag. Pushing a tag alone or marking the release as a prerelease skips npm publication.
 
-The workflow verifies the release on Linux and Windows, validates the package, and publishes with provenance.
-The tag must match the package version and point to a commit on `main`. Prereleases are skipped. Normal pushes run CI only.
-
-npm trusts `apeck14/agent-lint` through `publish.yml`; no npm token is stored in GitHub. Version `1.0.0` is already
-published and cannot be reused.
+The npm trusted publisher is tied to `apeck14/agent-lint` and [publish.yml](workflows/publish.yml).
+Keep that mapping in sync if either name changes.

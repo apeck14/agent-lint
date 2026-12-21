@@ -1,57 +1,68 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 
 import type { CommandResult, Finding, RunResult } from './cli-types.js'
 import { runProcess } from './process.js'
-import { detectPackageManager, packageManagerRunArgs, readPackageJson } from './project.js'
+import { detectPackageManager, readPackageJson } from './project.js'
 
-const TYPESCRIPT_DIAGNOSTIC = /^(.*)\((\d+),(\d+)\):\s+(error|warning)\s+(TS\d+):\s+(.+)$/
+const TYPESCRIPT_DIAGNOSTIC = /^(?:(.+)\((\d+),(\d+)\):\s+)?(error|warning)\s+(TS\d+):\s+(.+)$/
 
-function parseOutput(result: RunResult, cwd: string): CommandResult {
+function typecheckFailure(cwd: string, rule: string, message: string, file = 'package.json'): CommandResult {
+  return {
+    exitCode: 2,
+    findings: [
+      {
+        column: 1,
+        file: join(cwd, file),
+        line: 1,
+        message,
+        rule,
+        severity: 'error',
+        tool: 'typescript'
+      }
+    ]
+  }
+}
+
+function parseOutput(result: RunResult, cwd: string, config = 'tsconfig.json'): CommandResult {
   if (result.exitCode === 0) return { exitCode: 0, findings: [] }
 
-  const lines = stripVTControlCharacters(`${result.stdout}\n${result.stderr}`)
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .filter(
-      (line) =>
-        !line.startsWith('$ ') &&
-        !line.startsWith('> ') &&
-        !line.startsWith('[ELIFECYCLE]') &&
-        !/^npm (?:error|warn) /.test(line)
-    )
-  const findings: Finding[] = lines.map((line) => {
+  const lines = stripVTControlCharacters(`${result.stderr}\n\n${result.stdout}`).split(/\r?\n/)
+  const findings: Finding[] = []
+  let current: Finding | undefined
+  for (const raw of lines) {
+    const line = raw.trim()
     const match = TYPESCRIPT_DIAGNOSTIC.exec(line)
-    const file = match?.[1]
-    return {
-      column: Number(match?.[3] ?? 1),
-      file: file ? (isAbsolute(file) ? file : join(cwd, file)) : join(cwd, 'tsconfig.json'),
-      line: Number(match?.[2] ?? 1),
-      message: match?.[6] ?? line,
-      rule: match?.[5] ?? 'typescript',
-      severity: match?.[4] === 'warning' ? 'warning' : 'error',
+    if (!match) {
+      if (current && line && /^\s/.test(raw)) current.message += ` ${line}`
+      else current = undefined
+      continue
+    }
+
+    const file = match[1] ?? config
+    current = {
+      column: Number(match[3] ?? 1),
+      file: isAbsolute(file) ? file : join(cwd, file),
+      line: Number(match[2] ?? 1),
+      message: match[6] ?? line,
+      rule: match[5] ?? 'typescript',
+      severity: match[4] === 'warning' ? 'warning' : 'error',
       tool: 'typescript'
     }
-  })
+    findings.push(current)
+  }
 
   if (result.error || findings.length === 0) {
-    return {
-      exitCode: 2,
-      findings: [
-        {
-          column: 1,
-          file: join(cwd, 'package.json'),
-          line: 1,
-          message: result.error?.message ?? `Typecheck exited with code ${result.exitCode} without diagnostics`,
-          rule: 'typescript/execution',
-          severity: 'error',
-          tool: 'typescript'
-        }
-      ]
-    }
+    const reason = lines
+      .map((line) => line.trim())
+      .find((line) => line && !/^(?:\$ |> |\[?ELIFECYCLE\b|npm (?:error|warn) )/.test(line))
+    return typecheckFailure(
+      cwd,
+      'typescript/execution',
+      result.error?.message ?? reason ?? `Typecheck exited with code ${result.exitCode} without diagnostics`
+    )
   }
   return { exitCode: 1, findings }
 }
@@ -59,7 +70,10 @@ function parseOutput(result: RunResult, cwd: string): CommandResult {
 function resolveTypeScript(cwd: string): string | undefined {
   try {
     const require = createRequire(join(cwd, 'package.json'))
-    return require.resolve('typescript/bin/tsc')
+    // TypeScript 7 exports its manifest but hides the compiler subpath.
+    const root = dirname(require.resolve('typescript/package.json'))
+    const compiler = join(root, 'bin/tsc')
+    return statSync(compiler).isFile() ? compiler : undefined
   } catch {
     return undefined
   }
@@ -86,71 +100,60 @@ function recursiveTypecheck(scripts: Record<string, string>, name = 'typecheck',
   return referencedScripts(script, scripts).some((reference) => recursiveTypecheck(scripts, reference, next))
 }
 
-export async function runTypecheck(cwd: string): Promise<CommandResult> {
-  const packageJson = readPackageJson(cwd)
-  const script = packageJson.scripts?.typecheck
-
-  if (script) {
-    if (recursiveTypecheck(packageJson.scripts ?? {})) {
-      return {
-        exitCode: 2,
-        findings: [
-          {
-            column: 1,
-            file: join(cwd, 'package.json'),
-            line: 1,
-            message: 'The typecheck script would recurse directly or through another package script',
-            rule: 'typescript/recursive-script',
-            severity: 'error',
-            tool: 'typescript'
-          }
-        ]
-      }
-    }
-
-    const manager = detectPackageManager(cwd, packageJson)
-    const [command, args] = packageManagerRunArgs(manager, 'typecheck')
-    return parseOutput(await runProcess(command, args, cwd), cwd)
-  }
-
+export async function prepareDirectTypecheck(cwd: string): Promise<CommandResult | { binary: string; config: string }> {
   const config = ['tsconfig.json', 'jsconfig.json'].find((name) => existsSync(join(cwd, name)))
   if (!config) {
-    return {
-      exitCode: 2,
-      findings: [
-        {
-          column: 1,
-          file: join(cwd, 'package.json'),
-          line: 1,
-          message: 'No typecheck script, tsconfig.json, or jsconfig.json was found',
-          rule: 'typescript/config-missing',
-          severity: 'error',
-          tool: 'typescript'
-        }
-      ]
-    }
+    return typecheckFailure(
+      cwd,
+      'typescript/config-missing',
+      'No typecheck script, tsconfig.json, or jsconfig.json was found'
+    )
   }
 
   const binary = resolveTypeScript(cwd)
   if (!binary) {
-    return {
-      exitCode: 2,
-      findings: [
-        {
-          column: 1,
-          file: join(cwd, config),
-          line: 1,
-          message: 'TypeScript is not installed in this repository',
-          rule: 'typescript/not-installed',
-          severity: 'error',
-          tool: 'typescript'
-        }
-      ]
-    }
+    return typecheckFailure(cwd, 'typescript/not-installed', 'TypeScript is not installed in this repository', config)
   }
 
+  // Let the project's compiler resolve JSONC, extends and includes only for possible solution configs.
+  if (readFileSync(join(cwd, config), 'utf8').includes('references')) {
+    const result = await runProcess(process.execPath, [binary, '--showConfig', '--pretty', 'false', '-p', config], cwd)
+    if (result.exitCode !== 0) return parseOutput(result, cwd, config)
+    const { references, files } = JSON.parse(result.stdout) as { references?: unknown[]; files?: string[] }
+    if (references?.length && !files?.length) {
+      return typecheckFailure(
+        cwd,
+        'typescript/project-references',
+        `${config} references other projects but has no input files. Add a typecheck script to package.json that checks the referenced projects.`,
+        config
+      )
+    }
+  }
+  return { binary, config }
+}
+
+export async function runTypecheck(cwd: string): Promise<CommandResult> {
+  const packageJson = readPackageJson(cwd)
+
+  if (packageJson.scripts?.typecheck) {
+    if (recursiveTypecheck(packageJson.scripts)) {
+      return typecheckFailure(
+        cwd,
+        'typescript/recursive-script',
+        'The typecheck script would recurse directly or through another package script'
+      )
+    }
+
+    const manager = detectPackageManager(cwd, packageJson)
+    return parseOutput(await runProcess(manager, ['run', 'typecheck'], cwd), cwd)
+  }
+
+  const prepared = await prepareDirectTypecheck(cwd)
+  if ('findings' in prepared) return prepared
+  const { binary, config } = prepared
   return parseOutput(
     await runProcess(process.execPath, [binary, '--noEmit', '--pretty', 'false', '-p', config], cwd),
-    cwd
+    cwd,
+    config
   )
 }

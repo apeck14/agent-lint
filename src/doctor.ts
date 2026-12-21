@@ -2,10 +2,12 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 
 import type { CommandResult, Finding } from './cli-types.js'
-import { COMPETING_CONFIG_NAMES, OXFMT_CONFIG_NAMES, OXLINT_CONFIG_NAMES } from './config-files.js'
+import { OXFMT_CONFIG_NAMES, OXLINT_CONFIG_NAMES } from './config-files.js'
 import { PACKAGE_NAME, PACKAGE_VERSION } from './package-metadata.js'
-import { resolvePackageBin, runProcess } from './process.js'
-import { detectPackageManager, isGitRepository, readPackageJson } from './project.js'
+import { probeTool, runProcess, TOOL_NAMES } from './process.js'
+import { detectPackageManager, projectTools, readPackageJson } from './project.js'
+import { configError, toolStartupMessage } from './tool-results.js'
+import { prepareDirectTypecheck } from './typecheck.js'
 
 const WALK_IGNORES = new Set([
   '.cache',
@@ -32,20 +34,14 @@ const EXPECTED_SCRIPTS: Record<string, RegExp> = {
   'lint:fix': /agent-lint\s+lint\b.*--fix/
 }
 
-function finding(
-  cwd: string,
-  rule: string,
-  message: string,
-  severity: Finding['severity'] = 'error',
-  file = 'package.json'
-): Finding {
+function finding(cwd: string, rule: string, message: string, file = 'package.json'): Finding {
   return {
     column: 1,
     file: join(cwd, file),
     line: 1,
     message,
     rule: `doctor/${rule}`,
-    severity,
+    severity: 'error',
     tool: 'doctor'
   }
 }
@@ -113,16 +109,7 @@ function effectiveInstructionSize(cwd: string, agentsPath: string): { lines: num
   return { lines, tokens: Math.ceil(bytes / 4) }
 }
 
-function allDependencies(packageJson: ReturnType<typeof readPackageJson>): Record<string, string> {
-  return {
-    ...(packageJson.dependencies ?? {}),
-    ...(packageJson.devDependencies ?? {}),
-    ...(packageJson.peerDependencies ?? {})
-  }
-}
-
 async function sensitiveFiles(cwd: string): Promise<string[]> {
-  if (!(await isGitRepository(cwd))) return []
   const result = await runProcess('git', ['ls-files', '-z'], cwd)
   if (result.exitCode !== 0) return []
 
@@ -144,11 +131,6 @@ async function sensitiveFiles(cwd: string): Promise<string[]> {
 export async function runDoctor(cwd: string): Promise<CommandResult> {
   const findings: Finding[] = []
   const notes: string[] = []
-
-  const [major, minor] = process.versions.node.split('.').map(Number)
-  if ((major ?? 0) < 22 || ((major ?? 0) === 22 && (minor ?? 0) < 18)) {
-    findings.push(finding(cwd, 'node-version', `Node ${process.versions.node} is unsupported; use Node 22.18 or newer`))
-  }
 
   let packageJson: ReturnType<typeof readPackageJson>
   let manager: ReturnType<typeof detectPackageManager>
@@ -175,43 +157,45 @@ export async function runDoctor(cwd: string): Promise<CommandResult> {
     }
   }
 
-  const dependencies = allDependencies(packageJson)
   const isPackageRepository = packageJson.name === PACKAGE_NAME && packageJson.version === PACKAGE_VERSION
   if (!isPackageRepository && packageJson.devDependencies?.[PACKAGE_NAME] !== PACKAGE_VERSION) {
     findings.push(finding(cwd, 'dependency', `Install ${PACKAGE_NAME}@${PACKAGE_VERSION} as an exact dev dependency`))
   }
 
-  for (const [name, relativeBin] of [
-    ['oxlint', 'bin/oxlint'],
-    ['oxfmt', 'bin/oxfmt'],
-    ['knip', 'bin/knip.js']
-  ] as const) {
-    try {
-      resolvePackageBin(name, relativeBin)
-    } catch (error) {
-      findings.push(
-        finding(cwd, 'binary', `${name} is unavailable: ${error instanceof Error ? error.message : String(error)}`)
-      )
-    }
-  }
-
-  for (const [label, names] of [
-    ['Oxlint', OXLINT_CONFIG_NAMES],
-    ['Oxfmt', OXFMT_CONFIG_NAMES]
-  ] as const) {
-    const configs = existing(cwd, names)
-    if (configs.length === 0) findings.push(finding(cwd, 'config-missing', `${label} configuration is missing`))
+  for (const name of TOOL_NAMES) {
+    const configs = name === 'knip' ? [] : existing(cwd, name === 'oxlint' ? OXLINT_CONFIG_NAMES : OXFMT_CONFIG_NAMES)
+    const label = name === 'oxlint' ? 'Oxlint' : 'Oxfmt'
+    if (name !== 'knip' && configs.length === 0)
+      findings.push(finding(cwd, 'config-missing', `${label} configuration is missing`))
     if (configs.length > 1)
       findings.push(finding(cwd, 'config-duplicate', `Multiple ${label} configurations found: ${configs.join(', ')}`))
-    const config = configs[0]
-    const configContent = config ? readFileSync(join(cwd, config), 'utf8') : ''
+    const config = configs.length === 1 ? configs[0] : undefined
+    try {
+      const result = await probeTool(name, cwd, config)
+      if (result && result.exitCode !== 0) {
+        const problem = configError(name, cwd, result, config)
+        if (problem) findings.push(finding(cwd, 'config-invalid', problem.message, problem.file))
+        else findings.push(finding(cwd, 'binary', toolStartupMessage(name)))
+        continue
+      }
+    } catch {
+      findings.push(finding(cwd, 'binary', toolStartupMessage(name)))
+      continue
+    }
+    if (!config) continue
+    const configContent = readFileSync(join(cwd, config), 'utf8')
     const localFactory = isPackageRepository && configContent.includes("'./dist/index.js'")
-    if (config && !configContent.includes(PACKAGE_NAME) && !localFactory) {
-      findings.push(finding(cwd, 'config-import', `${config} does not reference ${PACKAGE_NAME}`, 'error', config))
+    if (!configContent.includes(PACKAGE_NAME) && !localFactory) {
+      findings.push(finding(cwd, 'config-import', `${config} does not reference ${PACKAGE_NAME}`, config))
     }
   }
 
   const scripts = packageJson.scripts ?? {}
+  const checkScripts = ['check', 'agent:check'].filter((name) => scripts[name]?.includes('agent-lint check'))
+  if (!scripts.typecheck && checkScripts.some((name) => scripts[name]?.includes('--typecheck'))) {
+    const prepared = await prepareDirectTypecheck(cwd)
+    if ('findings' in prepared) findings.push(...prepared.findings)
+  }
   if (!isPackageRepository) {
     for (const [name, pattern] of Object.entries(EXPECTED_SCRIPTS)) {
       const candidates = [scripts[name], scripts[`agent:${name}`]].filter((value): value is string => Boolean(value))
@@ -221,37 +205,23 @@ export async function runDoctor(cwd: string): Promise<CommandResult> {
     }
   }
 
-  const competing = [
-    ...Object.keys(dependencies).filter(
-      (name) =>
-        name === 'eslint' ||
-        name === 'prettier' ||
-        name.startsWith('@eslint/') ||
-        name.includes('eslint-') ||
-        name.includes('prettier-')
-    ),
-    ...existing(cwd, COMPETING_CONFIG_NAMES)
-  ]
-  if (competing.length > 0) notes.push(`advice: review competing tooling before removal: ${competing.join(', ')}`)
+  const { migrationAdvice } = projectTools(cwd, packageJson)
+  if (migrationAdvice) notes.push(`advice: ${migrationAdvice}`)
 
-  const workflows = workflowFiles(cwd)
-  if (workflows.length === 0) {
-    notes.push('advice: no GitHub Actions workflow was found')
-  } else {
+  const gitlab = process.env.GITLAB_CI === 'true' || existsSync(join(cwd, '.gitlab-ci.yml'))
+  const workflows = gitlab ? [] : workflowFiles(cwd)
+  if (workflows.length > 0) {
     const content = workflows.map((path) => readFileSync(path, 'utf8')).join('\n')
-    const scriptNames = Object.keys(scripts).filter(
-      (name) => /^(?:agent:)?check$/.test(name) && scripts[name]?.includes('agent-lint check')
-    )
     const selfCheck = isPackageRepository && /\bpnpm\s+(?:run\s+)?check\b/.test(content)
     if (
       !selfCheck &&
       !content.includes('agent-lint check') &&
-      !scriptNames.some((name) =>
-        new RegExp(`(?:run|npm|pnpm|yarn|bun)[^\\n]*${name.replace(':', '\\:')}`).test(content)
-      )
+      !checkScripts.some((name) => new RegExp(`(?:run|npm|pnpm|yarn|bun)[^\\n]*${name}`).test(content))
     ) {
       notes.push('advice: CI does not appear to run the agent-lint check')
     }
+  } else if (!gitlab) {
+    notes.push('advice: no GitHub Actions workflow was found')
   }
 
   if (!hasRepositoryLfPolicy(cwd)) {
@@ -282,13 +252,7 @@ export async function runDoctor(cwd: string): Promise<CommandResult> {
       !existsSync(join(dirname(claudePath), 'AGENTS.md'))
     ) {
       findings.push(
-        finding(
-          cwd,
-          'claude-import',
-          'CLAUDE.md imports a missing adjacent AGENTS.md',
-          'error',
-          relative(cwd, claudePath)
-        )
+        finding(cwd, 'claude-import', 'CLAUDE.md imports a missing adjacent AGENTS.md', relative(cwd, claudePath))
       )
     }
   }

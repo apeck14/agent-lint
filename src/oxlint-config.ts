@@ -20,6 +20,7 @@ const BASE_RULES: DummyRuleMap = {
   'no-implied-eval': 'error',
   'no-new-func': 'error',
   'no-promise-executor-return': 'error',
+  'no-undef': 'error',
   'no-var': 'error',
   'no-unused-vars': [
     'error',
@@ -150,24 +151,12 @@ function environments(environment: NonNullable<OxlintPresetOptions['environment'
 }
 
 function plugins(options: OxlintPresetOptions): NonNullable<OxlintConfig['plugins']> {
-  const enabled = new Set<NonNullable<OxlintConfig['plugins']>[number]>([
-    'oxc',
-    'typescript',
-    'unicorn',
-    'import',
-    'promise'
-  ])
-
-  if (options.framework === 'react' || options.framework === 'next') {
-    enabled.add('react')
-    enabled.add('jsx-a11y')
-  }
-
-  if (options.framework === 'next') enabled.add('nextjs')
-  if (options.testRunner === 'jest' || options.testRunner === 'both') enabled.add('jest')
-  if (options.testRunner === 'vitest' || options.testRunner === 'both') enabled.add('vitest')
-
-  return [...enabled]
+  const enabled: NonNullable<OxlintConfig['plugins']> = ['oxc', 'typescript', 'unicorn', 'import', 'promise']
+  if (options.framework === 'react' || options.framework === 'next') enabled.push('react', 'jsx-a11y')
+  if (options.framework === 'next') enabled.push('nextjs')
+  if (options.testRunner === 'jest' || options.testRunner === 'both') enabled.push('jest')
+  if (options.testRunner === 'vitest' || options.testRunner === 'both') enabled.push('vitest')
+  return enabled
 }
 
 function builtInOverrides(options: OxlintPresetOptions): OxlintOverride[] {
@@ -214,38 +203,33 @@ function builtInOverrides(options: OxlintPresetOptions): OxlintOverride[] {
     overrides.push({ files: TEST_FILES, rules: { 'nextjs/no-html-link-for-pages': 'off' } })
   }
 
-  if (options.testRunner !== 'none') {
-    overrides.push({ files: TEST_FILES, rules: TEST_RULES })
+  const runner = options.testRunner
+  if (runner && runner !== 'none') {
+    const env = runner === 'both' ? { jest: true, vitest: true } : { [runner]: true }
+    overrides.push({ env, files: TEST_FILES, rules: TEST_RULES })
   }
 
   return overrides
 }
 
 export function createOxlintConfig(options: OxlintPresetOptions = {}): OxlintConfig {
-  const normalized: OxlintPresetOptions = {
-    environment: 'node',
-    framework: 'none',
-    testRunner: 'none',
-    ...options
-  }
-
   return {
     categories: {
       correctness: 'error'
     },
-    env: environments(normalized.environment ?? 'node'),
-    ignorePatterns: [...COMMON_IGNORE_PATTERNS, ...(normalized.ignores ?? [])],
+    env: environments(options.environment ?? 'node'),
+    ignorePatterns: [...COMMON_IGNORE_PATTERNS, ...(options.ignores ?? [])],
     options: {
       denyWarnings: true,
       reportUnusedDisableDirectives: 'error'
     },
-    overrides: [...builtInOverrides(normalized), ...(normalized.overrides ?? [])],
-    plugins: plugins(normalized),
+    overrides: [...builtInOverrides(options), ...(options.overrides ?? [])],
+    plugins: plugins(options),
     rules: {
       ...BASE_RULES,
-      ...(normalized.framework === 'react' || normalized.framework === 'next' ? REACT_RULES : {}),
-      ...(normalized.framework === 'next' ? NEXT_RULES : {}),
-      ...(normalized.rules ?? {})
+      ...(options.framework === 'react' || options.framework === 'next' ? REACT_RULES : {}),
+      ...(options.framework === 'next' ? NEXT_RULES : {}),
+      ...options.rules
     }
   }
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
@@ -13,7 +14,7 @@ import { runNodePackageBin } from './process.js'
 import { mergeResults, parseKnip, parseOxfmt, parseOxlint } from './tool-results.js'
 import { runTypecheck } from './typecheck.js'
 
-const COMMANDS = new Set(['check', 'fix', 'lint', 'format', 'deadcode', 'init', 'doctor'])
+const GLOB_SYNTAX = /[*?]|\[[^\]]+\]|\{[^}]+\}|^!|[!+@]\(/
 const SHARED_FLAGS = new Set(['format', 'max-diagnostics', 'no-diagnostic-limit', 'help'])
 const COMMAND_FLAGS: Record<string, Set<string>> = {
   check: new Set(['changed', 'since', 'typecheck']),
@@ -56,38 +57,11 @@ interface CliOptions {
   write: boolean
 }
 
-function parseCli(argv: string[]): CliOptions {
-  if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') {
-    return {
-      changed: false,
-      command: 'help',
-      dryRun: false,
-      fix: false,
-      help: true,
-      paths: [],
-      production: false,
-      shared: { format: 'human', formatExplicit: false, maxDiagnostics: 50, noDiagnosticLimit: false },
-      typecheck: false,
-      write: false
-    }
-  }
-  if (argv[0] === '--version' || argv[0] === '-V') {
-    return {
-      changed: false,
-      command: 'version',
-      dryRun: false,
-      fix: false,
-      help: false,
-      paths: [],
-      production: false,
-      shared: { format: 'agent', formatExplicit: false, maxDiagnostics: 50, noDiagnosticLimit: false },
-      typecheck: false,
-      write: false
-    }
-  }
-
+function parseCli(argv: string[]): CliOptions | 'help' | 'version' {
+  if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h') return 'help'
+  if (argv[0] === '--version' || argv[0] === '-V') return 'version'
   const command = argv[0] ?? ''
-  if (!COMMANDS.has(command)) throw new Error(`Unknown command: ${command || '(missing)'}`)
+  if (!Object.hasOwn(COMMAND_FLAGS, command)) throw new Error(`Unknown command: ${command || '(missing)'}`)
   const parsed = parseArgs({
     allowPositionals: true,
     args: argv.slice(1),
@@ -152,29 +126,45 @@ function parseCli(argv: string[]): CliOptions {
 async function selectedPaths(options: CliOptions, cwd: string): Promise<{ notes: string[]; paths: string[] }> {
   if (options.changed || options.since) {
     const paths = await changedFiles(cwd, options.since)
-    return { notes: paths.length === 0 ? ['no changed files'] : [], paths }
+    const notes = paths.length === 0 ? ['no changed files'] : []
+    const ci = process.env.CI === 'true' || process.env.CI === '1' || process.env.GITLAB_CI === 'true'
+    if (options.changed && ci) {
+      notes.push('--changed checks local edits only. Run the full check or use --since <ref> to include commits.')
+    }
+    return { notes, paths }
   }
+  const missing = options.paths.find((path) => !existsSync(path) && !GLOB_SYNTAX.test(path))
+  if (missing !== undefined) throw new Error(`Path not found: ${JSON.stringify(missing)}`)
   return { notes: [], paths: options.paths.length > 0 ? options.paths : ['.'] }
 }
 
 async function lint(cwd: string, paths: string[], fix: boolean): Promise<CommandResult> {
   if (paths.length === 0) return { exitCode: 0, findings: [] }
   const args = ['--format', 'json', '--no-error-on-unmatched-pattern', ...(fix ? ['--fix'] : []), '--', ...paths]
-  return parseOxlint(await runNodePackageBin('oxlint', 'bin/oxlint', args, cwd), cwd)
+  return parseOxlint(await runNodePackageBin('oxlint', args, cwd), cwd)
 }
 
 async function format(cwd: string, paths: string[], write: boolean): Promise<CommandResult> {
   if (paths.length === 0) return { exitCode: 0, findings: [] }
   const args = [write ? '--write' : '--list-different', '--no-error-on-unmatched-pattern', '--', ...paths]
-  return parseOxfmt(await runNodePackageBin('oxfmt', 'bin/oxfmt', args, cwd), cwd, write)
+  return parseOxfmt(await runNodePackageBin('oxfmt', args, cwd), cwd, write)
 }
 
 async function deadcode(cwd: string, production: boolean): Promise<CommandResult> {
   const args = ['--reporter', 'json', '--no-progress', '--exclude', 'cycles', ...(production ? ['--production'] : [])]
-  return parseKnip(await runNodePackageBin('knip', 'bin/knip.js', args, cwd), cwd)
+  return parseKnip(await runNodePackageBin('knip', args, cwd), cwd)
 }
 
 async function execute(options: CliOptions, cwd: string): Promise<CommandResult> {
+  const [major, minor] = process.versions.node.split('.').map(Number)
+  if ((major ?? 0) < 22 || (major === 22 && (minor ?? 0) < 18)) {
+    return errorResult(
+      cwd,
+      `Node ${process.versions.node} is unsupported. Use Node 22.18 or newer.`,
+      'agent-lint/node-version'
+    )
+  }
+
   if (options.command === 'init') return initialize(cwd, options.dryRun)
   if (options.command === 'doctor') return runDoctor(cwd)
   if (options.command === 'deadcode') return deadcode(cwd, options.production)
@@ -186,7 +176,7 @@ async function execute(options: CliOptions, cwd: string): Promise<CommandResult>
     const lintResult = await lint(cwd, selected.paths, true)
     if (lintResult.exitCode === 2) return { ...lintResult, notes: selected.notes }
     const formatResult = await format(cwd, selected.paths, true)
-    return { ...mergeResults([lintResult, formatResult]), notes: selected.notes }
+    return mergeResults([lintResult, formatResult], selected.notes)
   }
 
   const operations: Array<Promise<CommandResult>> = [
@@ -194,7 +184,7 @@ async function execute(options: CliOptions, cwd: string): Promise<CommandResult>
     format(cwd, selected.paths, false)
   ]
   if (options.typecheck) operations.push(runTypecheck(cwd))
-  return { ...mergeResults(await Promise.all(operations)), notes: selected.notes }
+  return mergeResults(await Promise.all(operations), selected.notes)
 }
 
 function errorResult(cwd: string, message: string, rule = 'agent-lint/execution'): CommandResult {
@@ -212,28 +202,33 @@ function errorResult(cwd: string, message: string, rule = 'agent-lint/execution'
 
 async function main(): Promise<void> {
   const cwd = process.cwd()
-  let options: CliOptions
+  const argv = process.argv.slice(2)
+  let options: ReturnType<typeof parseCli>
 
   try {
-    options = parseCli(process.argv.slice(2))
+    options = parseCli(argv)
   } catch (error) {
     const result = errorResult(cwd, error instanceof Error ? error.message : String(error), 'agent-lint/usage')
+    const flags = argv.includes('--') ? argv.slice(0, argv.indexOf('--')) : argv
+    const json = flags.some(
+      (flag, index) => flag === '--format=json' || (flag === '--format' && flags[index + 1] === 'json')
+    )
     writeResult(
       'agent-lint',
       result,
-      { format: 'agent', formatExplicit: false, maxDiagnostics: 50, noDiagnosticLimit: false },
+      { format: json ? 'json' : 'agent', formatExplicit: json, maxDiagnostics: 50, noDiagnosticLimit: false },
       cwd
     )
     process.exitCode = result.exitCode
     return
   }
 
-  if (options.command === 'help' || options.help) {
-    process.stdout.write(HELP)
+  if (options === 'version') {
+    process.stdout.write(`${PACKAGE_VERSION}\n`)
     return
   }
-  if (options.command === 'version') {
-    process.stdout.write(`${PACKAGE_VERSION}\n`)
+  if (options === 'help' || options.help) {
+    process.stdout.write(HELP)
     return
   }
 
@@ -242,7 +237,14 @@ async function main(): Promise<void> {
     writeResult(options.command, result, options.shared, cwd)
     process.exitCode = result.exitCode
   } catch (error) {
-    const result = errorResult(cwd, error instanceof Error ? error.message : String(error))
+    const code = (error as NodeJS.ErrnoException).code
+    const message =
+      code === 'ENAMETOOLONG' || code === 'E2BIG'
+        ? 'The file list is too long for this system. Pass a directory or run agent-lint check for the full project.'
+        : error instanceof Error
+          ? error.message
+          : String(error)
+    const result = errorResult(cwd, message)
     writeResult(options.command, result, options.shared, cwd)
     process.exitCode = result.exitCode
   }

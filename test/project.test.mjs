@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, symlinkSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, symlinkSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 
-import { PACKAGE_VERSION } from '../dist/package-metadata.js'
 import { runProcess } from '../dist/process.js'
-import { parseKnip } from '../dist/tool-results.js'
 import { createProject, git, jsonResult, root, run, snapshot, temporaryDirectory, write } from './helpers.mjs'
 
 test(
@@ -27,17 +26,21 @@ test(
   }
 )
 
-test('changed mode includes staged and untracked files', (t) => {
-  const directory = createProject(t)
-  write(directory, 'src/tracked.ts', 'export const tracked = true\n')
-  write(directory, 'src/unstaged.ts', 'export const unstaged = true\n')
-  write(directory, 'src/rename-me.ts', 'export const renamed = true\n')
+function initializeRepository(directory) {
   git(directory, ['init', '-b', 'main'])
   git(directory, ['config', 'core.autocrlf', 'false'])
   git(directory, ['config', 'user.name', 'Test'])
   git(directory, ['config', 'user.email', 'test@example.invalid'])
   git(directory, ['add', '.'])
-  git(directory, ['commit', '-m', 'fixture'])
+  git(directory, ['commit', '--allow-empty', '-m', 'base'])
+}
+
+test('changed mode includes staged and untracked files', (t) => {
+  const directory = createProject(t)
+  write(directory, 'src/tracked.ts', 'export const tracked = true\n')
+  write(directory, 'src/unstaged.ts', 'export const unstaged = true\n')
+  write(directory, 'src/rename-me.ts', 'export const renamed = true\n')
+  initializeRepository(directory)
 
   write(directory, 'src/tracked.ts', 'debugger\n')
   git(directory, ['add', 'src/tracked.ts'])
@@ -54,34 +57,43 @@ test('changed mode includes staged and untracked files', (t) => {
 })
 
 test('changed mode fails outside Git and invalid refs fail clearly', (t) => {
-  const noGit = createProject(t)
-  const changed = run(noGit, ['check', '--changed', '--format', 'json'])
+  const directory = temporaryDirectory(t)
+  const changed = run(directory, ['check', '--changed', '--format', 'json'])
   assert.equal(changed.status, 2)
   assert.match(jsonResult(changed).findings[0].message, /require a Git repository/)
 
-  const repository = createProject(t)
-  write(repository, 'src/index.ts', 'export const value = true\n')
-  git(repository, ['init', '-b', 'main'])
-  git(repository, ['config', 'core.autocrlf', 'false'])
-  git(repository, ['config', 'user.name', 'Test'])
-  git(repository, ['config', 'user.email', 'test@example.invalid'])
-  git(repository, ['add', '.'])
-  git(repository, ['commit', '-m', 'fixture'])
-  const since = run(repository, ['check', '--since', 'not-a-ref', '--format', 'json'])
+  initializeRepository(directory)
+  const since = run(directory, ['check', '--since', 'not-a-ref', '--format', 'json'])
   assert.equal(since.status, 2)
-  assert.equal(jsonResult(since).findings[0].tool, 'agent-lint')
-  assert.match(jsonResult(since).findings[0].message, /not-a-ref|merge base/i)
+  const [failure] = jsonResult(since).findings
+  assert.equal(failure.tool, 'agent-lint')
+  assert.match(failure.message, /not-a-ref|merge base/i)
+  assert.match(failure.message, /fetch more history/)
+})
+
+test('CI explains why --changed skips commits even with local artifacts', (t) => {
+  const directory = temporaryDirectory(t)
+  initializeRepository(directory)
+
+  const options = { env: { CI: 'true' } }
+  const changed = run(directory, ['check', '--changed', '--format', 'json'], options)
+  assert.equal(changed.status, 0, changed.stdout)
+  assert.match(jsonResult(changed).notes.join('\n'), /--since <ref>/)
+
+  const since = run(directory, ['check', '--since', 'HEAD', '--format', 'json'], options)
+  assert.equal(since.status, 0, since.stdout)
+  assert.deepEqual(jsonResult(since).notes, ['no changed files'])
+
+  write(directory, 'build.log', 'done\n')
+  const withArtifact = run(directory, ['check', '--changed', '--format', 'json'], options)
+  assert.equal(withArtifact.status, 0, withArtifact.stdout)
+  assert.match(jsonResult(withArtifact).notes.join('\n'), /--since <ref>/)
 })
 
 test('since mode unions branch commits with working-tree changes', (t) => {
   const directory = createProject(t)
   write(directory, 'src/committed.ts', 'export const committed = true\n')
-  git(directory, ['init', '-b', 'main'])
-  git(directory, ['config', 'core.autocrlf', 'false'])
-  git(directory, ['config', 'user.name', 'Test'])
-  git(directory, ['config', 'user.email', 'test@example.invalid'])
-  git(directory, ['add', '.'])
-  git(directory, ['commit', '-m', 'base'])
+  initializeRepository(directory)
   git(directory, ['tag', 'base'])
   write(directory, 'src/committed.ts', 'debugger\n')
   git(directory, ['add', 'src/committed.ts'])
@@ -103,12 +115,7 @@ test('Git selection from a nested package includes every change and excludes sib
     write(directory, `packages/app/${name}.ts`, `export const ${name} = true\n`)
   }
   write(directory, 'packages/other/index.ts', 'export const ready = true\n')
-  git(directory, ['init', '-b', 'main'])
-  git(directory, ['config', 'core.autocrlf', 'false'])
-  git(directory, ['config', 'user.name', 'Test'])
-  git(directory, ['config', 'user.email', 'test@example.invalid'])
-  git(directory, ['add', '.'])
-  git(directory, ['commit', '-m', 'base'])
+  initializeRepository(directory)
   git(directory, ['tag', 'base'])
   write(nested, 'committed.ts', 'debugger\n')
   git(directory, ['add', '.'])
@@ -138,28 +145,84 @@ test('Git selection from a nested package includes every change and excludes sib
   }
 })
 
-test('a silent failed typecheck produces an actionable execution diagnostic', (t) => {
-  const directory = createProject(t, { packageJson: { scripts: { typecheck: 'node -e "process.exit(2)"' } } })
-  write(directory, 'src/index.ts', 'export const ready = true\n')
-  const result = run(directory, ['check', 'src', '--typecheck', '--format', 'json'])
-  assert.equal(result.status, 2, result.stdout)
-  assert.equal(jsonResult(result).findings[0].rule, 'typescript/execution')
-  assert.match(jsonResult(result).findings[0].message, /without diagnostics/)
+const typecheckArgs = ['check', 'src', '--typecheck', '--format', 'json']
+
+test('project references require a typecheck script only when the root has no inputs', (t) => {
+  const scripts = { check: 'agent-lint check --typecheck' }
+  const directory = createProject(t, { packageJson: { scripts } })
+  mkdirSync(join(directory, 'node_modules'))
+  symlinkSync(join(root, 'node_modules/typescript'), join(directory, 'node_modules/typescript'), 'junction')
+  write(directory, 'src/App.tsx', 'export const message: string = 123\n')
+  write(directory, 'tsconfig.app.json', '{"compilerOptions":{"composite":true},"include":["src"]}\n')
+  write(directory, 'root.ts', 'export const value: number = false\n')
+  write(directory, 'tsconfig.json', '{"files":["root.ts"],"references":[{"path":"./tsconfig.app.json"}]}\n')
+  const mixed = run(directory, typecheckArgs)
+  assert.equal(mixed.status, 1, mixed.stdout)
+  assert.deepEqual(
+    jsonResult(mixed).findings.map(({ file, rule }) => [file, rule]),
+    [['root.ts', 'TS2322']]
+  )
+
+  write(
+    directory,
+    'tsconfig.json',
+    '{ // Vite solution\n"files": [], "references": [{"path":"./tsconfig.app.json"}],\n}\n'
+  )
+
+  const empty = run(directory, typecheckArgs)
+  assert.equal(empty.status, 2, empty.stdout)
+  const [issue] = jsonResult(empty).findings
+  assert.equal(issue.rule, 'typescript/project-references')
+  assert.equal(issue.file, 'tsconfig.json')
+  assert.match(issue.message, /typecheck script/)
+  const doctor = run(directory, ['doctor', '--format', 'json'])
+  assert.ok(
+    jsonResult(doctor).findings.some((entry) => entry.rule === issue.rule),
+    doctor.stdout
+  )
+
+  scripts.typecheck = 'node node_modules/typescript/bin/tsc --noEmit -p tsconfig.app.json'
+  write(directory, 'package.json', JSON.stringify({ type: 'module', scripts }))
+  const checked = run(directory, typecheckArgs)
+  assert.equal(checked.status, 1, checked.stdout)
+  const [error] = jsonResult(checked).findings
+  assert.equal(error.file, 'src/App.tsx')
+  assert.equal(error.rule, 'TS2322')
+  assert.equal(existsSync(join(directory, 'src/App.js')), false)
 })
 
-test('typecheck uses a non-recursive script and rejects recursion', (t) => {
+test('failed typecheck scripts without compiler diagnostics report one execution error', (t) => {
+  const directory = createProject(t, { packageJson: { scripts: { typecheck: 'node typecheck.cjs' } } })
+  write(directory, 'src/index.ts', 'export const ready = true\n')
+  for (const [output, expected] of [
+    ['', /without diagnostics/],
+    ["console.log('Checking project')\nconsole.error('Build process unavailable')", /^Build process unavailable$/]
+  ]) {
+    write(directory, 'typecheck.cjs', `${output}\nprocess.exitCode = 2\n`)
+    const result = run(directory, typecheckArgs)
+    assert.equal(result.status, 2, result.stdout)
+    const { findings } = jsonResult(result)
+    assert.equal(findings.length, 1)
+    assert.equal(findings[0].rule, 'typescript/execution')
+    assert.equal(findings[0].file, 'package.json')
+    assert.match(findings[0].message, expected)
+  }
+})
+
+test('typecheck prefers the project script over a config and rejects recursion', (t) => {
   const clean = createProject(t, {
     packageJson: { scripts: { typecheck: 'node -e "process.exit(0)"' } }
   })
   write(clean, 'src/index.ts', 'export const value = true\n')
-  const result = run(clean, ['check', 'src', '--typecheck', '--format', 'json'])
+  write(clean, 'tsconfig.json', '{}\n')
+  const result = run(clean, typecheckArgs)
   assert.equal(result.status, 0, result.stderr || result.stdout)
 
   const recursive = createProject(t, {
     packageJson: { scripts: { typecheck: 'agent-lint check --typecheck' } }
   })
   write(recursive, 'src/index.ts', 'export const value = true\n')
-  const failed = run(recursive, ['check', 'src', '--typecheck', '--format', 'json'])
+  const failed = run(recursive, typecheckArgs)
   assert.equal(failed.status, 2)
   assert.match(jsonResult(failed).findings[0].rule, /recursive-script/)
 
@@ -167,110 +230,111 @@ test('typecheck uses a non-recursive script and rejects recursion', (t) => {
     packageJson: { scripts: { check: 'agent-lint check --typecheck', typecheck: 'npm run check' } }
   })
   write(indirect, 'src/index.ts', 'export const value = true\n')
-  const indirectFailure = run(indirect, ['check', 'src', '--typecheck', '--format', 'json'])
+  const indirectFailure = run(indirect, typecheckArgs)
   assert.equal(indirectFailure.status, 2)
   assert.match(jsonResult(indirectFailure).findings[0].rule, /recursive-script/)
 })
 
-test('direct typecheck uses the repository compiler with jsconfig', (t) => {
+test('direct typecheck uses the full jsconfig project even with a narrower lint path', (t) => {
   const directory = createProject(t)
   write(directory, 'jsconfig.json', '{"compilerOptions":{"checkJs":true},"include":["src"]}\n')
-  write(directory, 'src/index.js', '/** @type {string} */\nexport const value = 1\n')
-  write(directory, 'node_modules/.keep', '')
-  symlinkSync(`${root}/node_modules/typescript`, `${directory}/node_modules/typescript`, 'junction')
-  const result = run(directory, ['check', 'src', '--typecheck', '--format', 'json'])
-  assert.equal(result.status, 1)
-  assert.ok(jsonResult(result).findings.some((finding) => finding.rule.startsWith('TS')))
+  write(
+    directory,
+    'src/index.js',
+    'const source = { value: 1 }\n/** @type {{ value: string }} */\nexport const data = source\n'
+  )
+  write(directory, 'src/clean.js', 'export const clean = true\n')
+  mkdirSync(join(directory, 'node_modules'))
+  symlinkSync(join(root, 'node_modules/typescript'), join(directory, 'node_modules/typescript'), 'junction')
+  const result = run(directory, ['check', 'src/clean.js', '--typecheck', '--format', 'json'])
+  assert.equal(result.status, 1, result.stdout)
+  const { findings } = jsonResult(result)
+  assert.equal(findings.length, 1, result.stdout)
+  const [sourceError] = findings
+  assert.equal(sourceError.rule, 'TS2322')
+  assert.equal(sourceError.file, 'src/index.js')
+  assert.equal(sourceError.line, 3)
+  assert.match(sourceError.message, /Type 'number' is not assignable to type 'string'/)
+
+  write(directory, 'jsconfig.json', '{"include":["missing"]}\n')
+  const noInputs = run(directory, typecheckArgs)
+  assert.equal(noInputs.status, 1, noInputs.stdout)
+  const [configError] = jsonResult(noInputs).findings
+  assert.equal(configError.rule, 'TS18003')
+  assert.equal(configError.file, 'jsconfig.json')
 })
 
 test('typecheck reports missing configuration and missing local TypeScript', (t) => {
-  const noConfig = createProject(t)
-  write(noConfig, 'src/index.ts', 'export const value = true\n')
-  const configResult = run(noConfig, ['check', 'src', '--typecheck', '--format', 'json'])
+  const directory = createProject(t)
+  write(directory, 'src/index.ts', 'export const value = true\n')
+  const configResult = run(directory, typecheckArgs)
   assert.equal(configResult.status, 2)
   assert.ok(jsonResult(configResult).findings.some((finding) => finding.rule === 'typescript/config-missing'))
 
-  const noCompiler = createProject(t)
-  write(noCompiler, 'src/index.ts', 'export const value = true\n')
-  write(noCompiler, 'tsconfig.json', '{"include":["src"]}\n')
-  const compilerResult = run(noCompiler, ['check', 'src', '--typecheck', '--format', 'json'])
+  write(directory, 'tsconfig.json', '{"include":["src"]}\n')
+  const compilerResult = run(directory, typecheckArgs)
   assert.equal(compilerResult.status, 2)
   assert.ok(jsonResult(compilerResult).findings.some((finding) => finding.rule === 'typescript/not-installed'))
 })
 
-test('deadcode reports unused files and never deletes them', (t) => {
+test('deadcode reports unused files without treating native configs or CODEOWNERS as issues', (t) => {
   const directory = createProject(t, {
-    packageJson: { knip: { entry: ['src/index.js'], project: ['src/**/*.js'] } }
+    packageJson: { knip: { entry: ['src/index.js'], project: ['**/*.{js,ts}'] } }
   })
   write(directory, 'src/index.js', "console.log('entry')\n")
+  write(directory, '.github/CODEOWNERS', '* @example-owner\n')
+  const clean = run(directory, ['deadcode', '--format', 'json'])
+  assert.equal(clean.status, 0, clean.stderr || clean.stdout)
+
   write(directory, 'src/unused.js', 'export const unused = true\n')
   const result = run(directory, ['deadcode', '--format', 'json'])
   assert.equal(result.status, 1, result.stderr || result.stdout)
-  assert.ok(jsonResult(result).findings.some((finding) => finding.file === 'src/unused.js'))
-  assert.equal(existsSync(`${directory}/src/unused.js`), true)
-})
-
-test('deadcode does not report native tool configurations as unused files', () => {
-  const result = parseKnip(
-    {
-      exitCode: 1,
-      stderr: '',
-      stdout: JSON.stringify({
-        issues: [
-          { file: 'oxlint.config.ts', files: ['oxlint.config.ts'] },
-          { file: 'src/unused.js', files: ['src/unused.js'] }
-        ]
-      })
-    },
-    root
-  )
-  assert.equal(result.exitCode, 1)
   assert.deepEqual(
-    result.findings.map((finding) => finding.file.replaceAll('\\', '/')),
-    [`${root.replaceAll('\\', '/')}/src/unused.js`]
+    jsonResult(result).findings.map(({ file, rule }) => [file, rule]),
+    [['src/unused.js', 'knip/files']]
   )
-
-  const onlyConfigurations = parseKnip(
-    {
-      exitCode: 1,
-      stderr: '',
-      stdout: JSON.stringify({ issues: [{ file: 'oxfmt.config.mts', files: ['oxfmt.config.mts'] }] })
-    },
-    root
-  )
-  assert.deepEqual(onlyConfigurations, { exitCode: 0, findings: [] })
+  assert.equal(existsSync(join(directory, 'src/unused.js')), true)
 })
 
-test('doctor is read-only for a valid installation', (t) => {
+test('deadcode reports duplicate exports together at the first declaration', (t) => {
   const directory = createProject(t, {
-    packageJson: {
-      devDependencies: { '@apeck14/agent-lint': PACKAGE_VERSION },
-      scripts: {
-        check: 'agent-lint check',
-        deadcode: 'agent-lint deadcode',
-        fix: 'agent-lint fix',
-        format: 'agent-lint format --write',
-        'format:check': 'agent-lint format --check',
-        lint: 'agent-lint lint',
-        'lint:fix': 'agent-lint lint --fix'
-      }
-    }
+    packageJson: { knip: { entry: ['src/index.js'], project: ['src/**/*.js'] } }
   })
+  write(directory, 'src/index.js', "import { value } from './used.js'\nconsole.log(value)\n")
+  write(directory, 'src/used.js', 'export const value = 1\nexport default value\n')
+  const result = run(directory, ['deadcode', '--format', 'json'])
+  assert.equal(result.status, 1, result.stderr || result.stdout)
+  const duplicates = jsonResult(result).findings.filter(({ rule }) => rule === 'knip/duplicates')
+  assert.equal(duplicates.length, 1, result.stdout)
+  assert.equal(duplicates[0].message, 'duplicates: value, default')
+  assert.equal(duplicates[0].line, 1)
+  assert.equal(duplicates[0].column, 14)
+})
+
+test('doctor checks a GitLab installation and advises on line endings without writing files', (t) => {
+  const directory = temporaryDirectory(t)
+  write(directory, 'package.json', '{"private":true,"type":"module"}\n')
+  write(directory, '.gitattributes', '*.sh text eol=lf\n')
+  write(directory, '.gitlab-ci.yml', 'include: ci/jobs.yml\n')
+  write(directory, 'eslint.config.mjs', 'export default []\n')
+  const setup = run(directory, ['init'], { env: { AGENT_LINT_SKIP_INSTALL: '1' } })
+  assert.equal(setup.status, 0, setup.stderr || setup.stdout)
+  assert.match(setup.stdout, /Before removing eslint\.config\.mjs/)
+  write(directory, 'node_modules/@apeck14/agent-lint/package.json', '{"type":"module","exports":"./index.js"}')
   write(
     directory,
-    'oxlint.config.ts',
-    "import { createOxlintConfig } from '@apeck14/agent-lint'\nexport default createOxlintConfig()\n"
+    'node_modules/@apeck14/agent-lint/index.js',
+    `export * from '${pathToFileURL(join(root, 'dist/index.js')).href}'`
   )
-  write(
-    directory,
-    'oxfmt.config.ts',
-    "import { createOxfmtConfig } from '@apeck14/agent-lint'\nexport default createOxfmtConfig()\n"
-  )
+  write(directory, 'src/broken.ts', 'const = invalid\n')
   const before = snapshot(directory)
   const result = run(directory, ['doctor', '--format', 'json'])
   const output = jsonResult(result)
   assert.equal(result.status, 0, result.stderr || result.stdout)
   assert.equal(output.total, 0)
+  assert.doesNotMatch(output.notes.join('\n'), /GitHub Actions|CI does not appear/)
+  assert.match(output.notes.join('\n'), /Before removing eslint\.config\.mjs/)
+  assert.match(output.notes.join('\n'), /Windows checkouts may fail formatting/)
   assert.deepEqual(snapshot(directory), before)
 })
 
@@ -280,34 +344,4 @@ test('doctor reports an invalid package manifest as an execution failure', (t) =
   const result = run(directory, ['doctor', '--format', 'json'])
   assert.equal(result.status, 2)
   assert.match(jsonResult(result).findings[0].message, /root value must be an object/)
-})
-
-test('doctor advises when Git does not preserve formatter line endings', (t) => {
-  const directory = createProject(t, {
-    packageJson: {
-      devDependencies: { '@apeck14/agent-lint': PACKAGE_VERSION },
-      scripts: {
-        check: 'agent-lint check',
-        deadcode: 'agent-lint deadcode',
-        fix: 'agent-lint fix',
-        format: 'agent-lint format --write',
-        'format:check': 'agent-lint format --check',
-        lint: 'agent-lint lint',
-        'lint:fix': 'agent-lint lint --fix'
-      }
-    }
-  })
-  write(
-    directory,
-    'oxlint.config.ts',
-    "import { createOxlintConfig } from '@apeck14/agent-lint'\nexport default createOxlintConfig()\n"
-  )
-  write(
-    directory,
-    'oxfmt.config.ts',
-    "import { createOxfmtConfig } from '@apeck14/agent-lint'\nexport default createOxfmtConfig()\n"
-  )
-  const result = run(directory, ['doctor', '--format', 'json'])
-  assert.equal(result.status, 0, result.stderr || result.stdout)
-  assert.match(jsonResult(result).notes.join('\n'), /Windows checkouts may fail formatting/)
 })

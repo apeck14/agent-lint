@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import path, { dirname, join } from 'node:path'
 
+import { COMPETING_CONFIG_NAMES } from './config-files.js'
+import { PACKAGE_NAME } from './package-metadata.js'
 import { runProcess } from './process.js'
 
 export type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'bun'
@@ -14,6 +16,7 @@ export interface PackageJson {
   scripts?: Record<string, string>
   type?: string
   version?: string
+  workspaces?: string[] | { packages?: string[] }
   [key: string]: unknown
 }
 
@@ -25,11 +28,11 @@ const LOCKFILES: Record<PackageManager, string[]> = {
 }
 
 export function readPackageJson(cwd: string): PackageJson {
-  const path = join(cwd, 'package.json')
-  if (!existsSync(path)) throw new Error(`No package.json found in ${cwd}`)
+  const manifest = join(cwd, 'package.json')
+  if (!existsSync(manifest)) throw new Error(`No package.json found in ${cwd}`)
 
   try {
-    const value = JSON.parse(readFileSync(path, 'utf8')) as unknown
+    const value = JSON.parse(readFileSync(manifest, 'utf8')) as unknown
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throw new TypeError('the root value must be an object')
     }
@@ -41,7 +44,84 @@ export function readPackageJson(cwd: string): PackageJson {
   }
 }
 
-export function detectPackageManager(cwd: string, packageJson = readPackageJson(cwd)): PackageManager {
+export function projectTools(
+  cwd: string,
+  packageJson: PackageJson
+): {
+  dependencies: Record<string, string>
+  migrationAdvice: string | undefined
+} {
+  const dependencies = { ...packageJson.dependencies, ...packageJson.devDependencies, ...packageJson.peerDependencies }
+  const competing = [
+    ...Object.keys(dependencies).filter(
+      (name) =>
+        name === 'eslint' ||
+        name === 'prettier' ||
+        name.startsWith('@eslint/') ||
+        name.includes('eslint-') ||
+        name.includes('prettier-')
+    ),
+    ...COMPETING_CONFIG_NAMES.filter((name) => existsSync(join(cwd, name)))
+  ]
+  const migrationAdvice = competing.length
+    ? `Before removing ${competing.join(', ')}, compare custom rules and ignores, verify the new checks, and update affected CI jobs and Git hooks.`
+    : undefined
+  return { dependencies, migrationAdvice }
+}
+
+function hasPnpmWorkspace(cwd: string): boolean {
+  return existsSync(join(cwd, 'pnpm-workspace.yaml'))
+}
+
+function workspaceIncludes(directory: string, cwd: string): boolean {
+  if (hasPnpmWorkspace(directory)) return true
+  if (!existsSync(join(directory, 'package.json'))) return false
+  let workspaces: PackageJson['workspaces']
+  try {
+    workspaces = readPackageJson(directory).workspaces
+  } catch {
+    return false
+  }
+  const patterns = Array.isArray(workspaces) ? workspaces : workspaces?.packages
+  if (!Array.isArray(patterns)) return false
+  const member = path.relative(directory, cwd)
+  let included = false
+  for (const pattern of patterns) {
+    if (typeof pattern !== 'string') continue
+    const glob = pattern.replace(/^!?(?:\.\/)?/, '').replace(/\/$/, '')
+    // A named matchesGlob import would fail before the CLI's Node version check on older runtimes.
+    if (path.matchesGlob(member, glob)) included = !pattern.startsWith('!')
+  }
+  return included
+}
+
+export function assertInitBoundary(cwd: string, packageJson: PackageJson): void {
+  const independent =
+    packageJson.workspaces ||
+    hasPnpmWorkspace(cwd) ||
+    Object.values(LOCKFILES)
+      .flat()
+      .some((file) => existsSync(join(cwd, file)))
+  let directory = cwd
+  while (!existsSync(join(directory, '.git'))) {
+    const parent = dirname(directory)
+    if (parent === directory) return
+    directory = parent
+    for (const name of ['oxlint.config.ts', 'oxlint.config.mts']) {
+      const config = join(directory, name)
+      if (existsSync(config) && readFileSync(config, 'utf8').includes(PACKAGE_NAME)) {
+        throw new Error(
+          `${config} already uses ${PACKAGE_NAME}. Keep one root preset and use overrides for this package.`
+        )
+      }
+    }
+    if (!independent && workspaceIncludes(directory, cwd)) {
+      throw new Error(`Run agent-lint init at the workspace root (${directory}) to use one preset and lockfile.`)
+    }
+  }
+}
+
+export function detectPackageManager(cwd: string, packageJson: PackageJson): PackageManager {
   const matches = (Object.entries(LOCKFILES) as [PackageManager, string[]][]).filter(([, files]) =>
     files.some((file) => existsSync(join(cwd, file)))
   )
@@ -62,18 +142,12 @@ export function detectPackageManager(cwd: string, packageJson = readPackageJson(
     throw new Error(`Unsupported package manager: ${packageJson.packageManager}`)
   }
 
-  return matches[0]?.[0] ?? 'npm'
+  return matches[0]?.[0] ?? (hasPnpmWorkspace(cwd) ? 'pnpm' : 'npm')
 }
 
-export function packageManagerRunArgs(manager: PackageManager, script: string): [string, string[]] {
-  return [manager, ['run', script]]
-}
-
-export function packageManagerAddArgs(manager: PackageManager, specifier: string): [string, string[]] {
-  if (manager === 'npm') return ['npm', ['install', '--save-dev', '--save-exact', specifier]]
-  if (manager === 'yarn') return ['yarn', ['add', '--dev', '--exact', specifier]]
-  if (manager === 'bun') return ['bun', ['add', '--dev', '--exact', specifier]]
-  return ['pnpm', ['add', '--save-dev', '--save-exact', specifier]]
+export function packageManagerAddArgs(manager: PackageManager, specifier: string): string[] {
+  if (manager === 'yarn' || manager === 'bun') return ['add', '--dev', '--exact', specifier]
+  return [manager === 'npm' ? 'install' : 'add', '--save-dev', '--save-exact', specifier]
 }
 
 export async function isGitRepository(cwd: string): Promise<boolean> {

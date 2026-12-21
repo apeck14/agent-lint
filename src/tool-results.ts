@@ -1,9 +1,14 @@
+import { existsSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
+
+import type { JSONReport, JSONReportItem } from 'knip'
 
 import type { CommandResult, Finding, RunResult } from './cli-types.js'
 import { OXFMT_CONFIG_NAMES, OXLINT_CONFIG_NAMES } from './config-files.js'
 
 const TOOL_CONFIG_NAMES = new Set<string>([...OXFMT_CONFIG_NAMES, ...OXLINT_CONFIG_NAMES])
+const CONFIG_FAILURE = /Failed to (?:load|parse|build) (?:oxlint )?config/i
 
 interface OxlintDiagnostic {
   code?: string
@@ -27,10 +32,43 @@ function oxlintRule(code: string | undefined, message: string | undefined): stri
   if (!code) {
     return /^Unused (?:eslint|oxlint)-disable directive\b/.test(message ?? '') ? 'oxlint/unused-disable' : 'oxlint'
   }
-  const match = /^([^()]+)\(([^()]+)\)$/.exec(code)
-  if (!match) return code
-  const plugin = match[1] === 'typescript-eslint' ? 'typescript' : match[1]
-  return `${plugin}/${match[2]}`
+  return code.replace(/^([^()]+)\(([^()]+)\)$/, '$1/$2')
+}
+
+export function toolStartupMessage(tool: string): string {
+  return `${tool} could not start on ${process.platform}-${process.arch} (Node ${process.versions.node}). Reinstall with optional dependencies on this platform and check your registry mirror for native packages.`
+}
+
+export function configError(
+  tool: string,
+  cwd: string,
+  result: RunResult,
+  config?: string
+): { file: string; message: string } | undefined {
+  if (tool !== 'oxfmt' && tool !== 'oxlint') return
+  // Oxlint reports config errors on stdout and Oxfmt on stderr. Configs can log on either stream.
+  const output = [result.stderr, result.stdout].find((stream) => CONFIG_FAILURE.test(stream))
+  if (!output) return
+  const text = stripVTControlCharacters(output)
+  // Nested Oxlint failures identify the file. Oxfmt can give just its directory.
+  const reported = /Failed to (?:load config: |parse oxlint config |build configuration from )(.+?)\.?$/m.exec(
+    text
+  )?.[1]
+  const nested = /^Failed to load config in (.+?): /m.exec(text)
+  const names = tool === 'oxfmt' ? OXFMT_CONFIG_NAMES : OXLINT_CONFIG_NAMES
+  const file =
+    config ??
+    (reported && isAbsolute(reported) ? reported : names.map((name) => join(nested?.[1] ?? cwd, name)).find(existsSync))
+  if (!file) return
+  const lines = (nested ? text.replace(nested[0], '') : text)
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s+[x×|│]\s*/, '').trim())
+  const reason =
+    lines.find((line) => /^(?:\w*Error(?: \[\w+\])?:|note:|expected |invalid type:|cannot find )/i.test(line)) ??
+    lines.find(
+      (line) => line && !line.includes(file) && !CONFIG_FAILURE.test(line) && !/^(?:at |Ensure the file)/i.test(line)
+    )
+  return { file, message: reason ?? 'Unable to load configuration. Check the syntax and default export.' }
 }
 
 function executionFailure(tool: Finding['tool'], cwd: string, result: RunResult): CommandResult {
@@ -39,14 +77,17 @@ function executionFailure(tool: Finding['tool'], cwd: string, result: RunResult)
     result.stderr.trim() ||
     result.stdout.trim() ||
     `${tool} exited with code ${result.exitCode}`
+  const config = configError(tool, cwd, result)
   return {
     exitCode: 2,
     findings: [
       {
         column: 1,
-        file: join(cwd, 'package.json'),
+        file: absolute(cwd, config?.file),
         line: 1,
-        message,
+        message: message.includes('Error: Cannot find native binding')
+          ? toolStartupMessage(tool)
+          : (config?.message ?? message),
         rule: `${tool}/execution`,
         severity: 'error',
         tool
@@ -83,21 +124,11 @@ export function parseOxlint(result: RunResult, cwd: string): CommandResult {
 }
 
 export function parseOxfmt(result: RunResult, cwd: string, write: boolean): CommandResult {
-  if (write) {
-    return result.exitCode === 0 ? { exitCode: 0, findings: [] } : executionFailure('oxfmt', cwd, result)
-  }
+  // An unmatched glob can print a timing summary even with --list-different.
+  if (result.exitCode === 0) return { exitCode: 0, findings: [] }
+  if (write || CONFIG_FAILURE.test(result.stderr)) return executionFailure('oxfmt', cwd, result)
 
-  const files = result.stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .filter(
-      (line) =>
-        !line.startsWith('Checking ') &&
-        !line.startsWith('Finished in ') &&
-        !line.startsWith('Found ') &&
-        !line.includes(' files checked')
-    )
+  const files = result.stdout.split(/\r?\n/).filter(Boolean)
   const findings: Finding[] = files.map((file) => ({
     column: 1,
     file: absolute(cwd, file),
@@ -108,32 +139,24 @@ export function parseOxfmt(result: RunResult, cwd: string, write: boolean): Comm
     tool: 'oxfmt'
   }))
 
-  if (result.error || result.exitCode > 1 || (result.exitCode !== 0 && findings.length === 0)) {
-    return mergeResults([{ exitCode: findings.length > 0 ? 1 : 0, findings }, executionFailure('oxfmt', cwd, result)])
-  }
-  return { exitCode: findings.length > 0 ? 1 : 0, findings }
+  if (findings.length === 0) return executionFailure('oxfmt', cwd, result)
+  const differences: CommandResult = { exitCode: 1, findings }
+  return result.exitCode === 1 ? differences : mergeResults([differences, executionFailure('oxfmt', cwd, result)])
 }
 
-function knipFindings(value: unknown, cwd: string): Finding[] {
-  if (!value || typeof value !== 'object') return []
-  const issues = (value as { issues?: unknown }).issues
-  if (!Array.isArray(issues)) return []
-
+function knipFindings(issues: JSONReport['issues'], cwd: string): Finding[] {
   const findings: Finding[] = []
-  for (const issue of issues) {
-    if (!issue || typeof issue !== 'object') continue
-    const record = issue as Record<string, unknown>
-    const file = typeof record.file === 'string' ? record.file : 'package.json'
-    for (const [issueType, entries] of Object.entries(record)) {
-      if (issueType === 'file' || !Array.isArray(entries)) continue
+  for (const { file, owners: _owners, ...groups } of issues) {
+    for (const [issueType, entries] of Object.entries(groups)) {
+      if (issueType === 'files' && TOOL_CONFIG_NAMES.has(basename(file))) continue
       for (const entry of entries) {
-        const detail = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : undefined
-        const name = typeof entry === 'string' ? entry : typeof detail?.name === 'string' ? detail.name : issueType
-        if (issueType === 'files' && TOOL_CONFIG_NAMES.has(basename(name))) continue
+        const detail: JSONReportItem | undefined = Array.isArray(entry) ? entry[0] : entry
+        if (!detail) continue
+        const name = Array.isArray(entry) ? entry.map((item) => item.name).join(', ') : entry.name
         findings.push({
-          column: typeof detail?.col === 'number' ? detail.col : 1,
+          column: detail.col ?? 1,
           file: absolute(cwd, file),
-          line: typeof detail?.line === 'number' ? detail.line : 1,
+          line: detail.line ?? 1,
           message: `${issueType}: ${name}`,
           rule: `knip/${issueType}`,
           severity: 'error',
@@ -146,23 +169,17 @@ function knipFindings(value: unknown, cwd: string): Finding[] {
 }
 
 export function parseKnip(result: RunResult, cwd: string): CommandResult {
-  if (result.exitCode === 0 && !result.stdout.trim()) return { exitCode: 0, findings: [] }
-
   try {
-    const parsed = JSON.parse(result.stdout) as unknown
-    const findings = knipFindings(parsed, cwd)
-    const hasIssueEnvelope =
-      parsed !== null && typeof parsed === 'object' && Array.isArray((parsed as { issues?: unknown }).issues)
-    if (result.exitCode !== 0 && findings.length === 0 && !hasIssueEnvelope)
-      return executionFailure('knip', cwd, result)
+    const { issues } = JSON.parse(result.stdout) as JSONReport
+    if (!Array.isArray(issues)) return executionFailure('knip', cwd, result)
+    const findings = knipFindings(issues, cwd)
     return { exitCode: findings.length > 0 ? 1 : 0, findings }
   } catch {
-    if (result.exitCode === 0) return { exitCode: 0, findings: [] }
     return executionFailure('knip', cwd, result)
   }
 }
 
-export function mergeResults(results: CommandResult[]): CommandResult {
+export function mergeResults(results: CommandResult[], notes: string[] = []): CommandResult {
   const exitCode = results.some((result) => result.exitCode === 2)
     ? 2
     : results.some((result) => result.exitCode === 1)
@@ -171,6 +188,6 @@ export function mergeResults(results: CommandResult[]): CommandResult {
   return {
     exitCode,
     findings: results.flatMap((result) => result.findings),
-    notes: results.flatMap((result) => result.notes ?? [])
+    notes
   }
 }

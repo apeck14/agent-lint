@@ -7,3 +7,24 @@ updates:
     groups:
       actions:
         patterns: ['*']
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    versioning-strategy: increase
+    groups:
+      oxc:
+        patterns: ['oxlint', 'oxfmt']
+        update-types: ['minor', 'patch']
+      knip:
+        patterns: ['knip']
+        update-types: ['minor', 'patch']
+      typescript:
+        patterns: ['typescript', '@types/node']
+        update-types: ['minor', 'patch']
+      packaging:
+        patterns: ['@arethetypeswrong/cli', 'publint']
+        update-types: ['minor', 'patch']

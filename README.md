@@ -1,141 +1,73 @@
-# @apeck14/agent-lint
+# ⚡ agent-lint
 
-## Fast, focused guardrails for agentic coding
+[![npm version](https://img.shields.io/npm/v/@apeck14/agent-lint)](https://www.npmjs.com/package/@apeck14/agent-lint)
+[![CI](https://github.com/apeck14/agent-lint/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/apeck14/agent-lint/actions/workflows/ci.yml)
+[![License](https://img.shields.io/npm/l/@apeck14/agent-lint)](https://github.com/apeck14/agent-lint/blob/main/LICENSE)
 
-`agent-lint` is an opinionated quality baseline for JavaScript and TypeScript repos using agentic coding workflows. It
-is especially suited to TypeScript services, APIs, bots, workers, React and Next.js apps, and small monorepos.
+**Fast linting and formatting for JavaScript and TypeScript.**
 
-- ⚡ Runs native linting and formatting concurrently for short feedback loops.
-- 🧠 Returns deterministic one-line diagnostics capped at 50, reducing agent token and context usage.
-- Catches common mistakes such as cyclic imports, unhandled Promise chains, unsafe TypeScript escapes, stale
-  suppressions, broken React behavior, and focused or disabled tests.
-- Formats code and common text formats consistently, reducing noisy diffs and repeated style decisions.
-- Automates only safe fixes; slower dead-code analysis remains available on demand.
+`agent-lint` gives developers, AI coding agents, and CI one `check` script.
+It runs Oxlint, Oxfmt, and your configured type checker in parallel.
 
-## 📊 Measured results
+> In [Oxc's benchmarks](https://oxc.rs/docs/guide/benchmarks#linter), Oxlint ran **up to 100× faster than ESLint**
+> and Oxfmt ran **35× faster than Prettier**.
 
-Across tested large JavaScript and TypeScript repositories using ESLint, migration benchmarks showed:
+- 🛡️ **Catch bugs before review.** Flag circular imports, missing React Hook dependencies, and stray `test.only` calls in Jest or Vitest.
+- 🎯 **Keep diffs focused.** `fix --changed` applies lint fixes and formatting only to locally changed files.
+- 🤖 **Save agent context.** `AGENTS.md` lists your repo's commands. The CLI shows up to 50 one-line findings by default.
+- 🧹 **Clean up after refactors.** `deadcode` finds unused files, exports, and dependencies.
 
-- Up to **35× faster** linting.
-- Warm lint runs below **two seconds**.
-- Dead-code scans completing in roughly **0.4–1.1 seconds**.
+## 🚀 Get started
 
-## 🚀 Quick start
-
-Requires Node.js 22.18 or newer. npm, pnpm, Yarn, and Bun repositories are supported.
+Run at the project or workspace root with **Node.js 22.18+**. Add `--dry-run` to preview changes.
 
 ```sh
 npx --yes @apeck14/agent-lint@latest init
 ```
 
-The initializer detects your tooling, installs an exact dev dependency, creates typed configs and package scripts, and
-adds a short workflow to `AGENTS.md`. It runs without prompts and preserves custom files and scripts, reporting conflicts.
-Add `<!-- agent-lint:preserve -->` to `AGENTS.md` to keep project-owned instructions unchanged during initialization.
+`init` detects **npm, pnpm, Yarn, or Bun**, pins the dev dependency, and adds typed configs and scripts.
+It preserves custom scripts and configs, then shows how to run `doctor` and your first check.
 
-Rerunning `init` preserves edits to generated configuration, including factory options. If the detected framework or
-test runner changes, update those options manually.
+<details>
+<summary>🛠️ Migrating an existing project or workspace</summary>
 
-Preview the exact changes without writing:
+- Before removing ESLint or Prettier, compare rules and ignores, then verify CI and Git hooks.
+- If a script name is taken, use the name `init` reports, such as `agent:check`.
+- `init` detects React, Next.js, Jest, and Vitest at the root. Verify settings for tools declared only in child packages.
+- With TypeScript project references, use a root `typecheck` script that covers every project. `tsc --noEmit` can miss referenced projects.
+- `init` creates missing `.gitattributes` and `CLAUDE.md` files. Put `<!-- agent-lint:preserve -->` in `AGENTS.md` to keep it unchanged.
 
-```sh
-npx --yes @apeck14/agent-lint@latest init --dry-run
+</details>
+
+## 🔁 From local edits to CI
+
+| Task              | npm                                      | pnpm                                   |
+| ----------------- | ---------------------------------------- | -------------------------------------- |
+| Check local edits | `npm exec -- agent-lint check --changed` | `pnpm exec agent-lint check --changed` |
+| Fix local edits   | `npm run fix -- --changed`               | `pnpm run fix --changed`               |
+| Check the project | `npm run check`                          | `pnpm run check`                       |
+| Find unused code  | `npm run deadcode`                       | `pnpm run deadcode`                    |
+
+`--changed` includes staged, unstaged, and untracked files. Pass paths instead to exclude unrelated work.
+
+> **Formatting sorts imports by default.** If startup depends on import order, set
+> `createOxfmtConfig({ format: { sortImports: false } })` in your Oxfmt config before running `fix`.
+
+Use the full project check in CI. Run tests separately. GitHub Actions displays findings as annotations.
+
+<details>
+<summary>🦊 GitLab CI</summary>
+
+```yaml
+agent-lint:
+  image: node:24-bookworm-slim
+  script:
+    - npm ci
+    - npm run check
 ```
 
-## 🔁 Daily workflow
+`--changed` skips commits. To lint and check formatting on a merge request diff, use
+`npm exec -- agent-lint check --since "$CI_MERGE_REQUEST_DIFF_BASE_SHA"`.
+The job needs Git and [enough history](https://docs.gitlab.com/ci/runners/configure_runners/#shallow-cloning) to find the merge base.
 
-Generated instructions use the repository's package manager. With pnpm, the normal loop is:
-
-```sh
-pnpm fix --changed # while working
-pnpm check         # before finishing
-pnpm deadcode      # after changing modules or dependencies
-```
-
-Run relevant tests too; `check` does not run them.
-
-`--changed` includes staged, unstaged, renamed, and untracked files. If unrelated work is present, pass only the paths
-you edited. When run inside a monorepo package, Git selection stays within that directory.
-
-## 🧰 Commands
-
-| Command    | Purpose                                                                             |
-| ---------- | ----------------------------------------------------------------------------------- |
-| `check`    | Check lint and formatting; add `--typecheck` for compiler diagnostics               |
-| `fix`      | Apply safe lint fixes, then format                                                  |
-| `lint`     | Lint only; add `--fix` for safe fixes                                               |
-| `format`   | Check formatting; use `--write` to apply it                                         |
-| `deadcode` | Report unused files, exports, and dependencies; supports `--production`             |
-| `init`     | Configure a repository; use `--dry-run` to preview                                  |
-| `doctor`   | Inspect setup, CI wiring, agent instructions, and potential tracked secrets offline |
-
-`check`, `fix`, `lint`, and `format` accept file or directory paths. `check` and `fix` also support `--changed` or
-`--since <ref>` instead of paths.
-
-For example, `pnpm exec agent-lint check --since origin/main` checks everything changed since the branch diverged from
-`origin/main`, plus current working-tree changes.
-
-Output options are `--format agent|human|json`,
-`--max-diagnostics <n>`, and `--no-diagnostic-limit`. Exit codes are `0` for clean, `1` for findings, and `2` for
-configuration or execution failures.
-
-## 🛡️ Guardrails and defaults
-
-- All enabled rules are errors; warnings cannot accumulate unnoticed.
-- `_`-prefixed variables and parameters are intentional.
-- Production TypeScript rejects explicit `any`, non-null assertions, and unexplained suppression comments. Tests and
-  generated or tooling files receive practical relaxations.
-- React enables hooks, accessibility, render purity, immutability, ref safety, and render-state checks. Next.js, Jest,
-  and Vitest add relevant native rules.
-- Formatting uses 120 columns, two spaces, no semicolons, single quotes including JSX, no trailing commas, and LF.
-- Dependencies, build output, caches, deployment state, reports, lockfiles, snapshots, fixtures, minified files, and
-  conventional generated source are ignored.
-- `check --typecheck` uses the repository's non-recursive `typecheck` script or its installed TypeScript compiler. No
-  bundled compiler is substituted.
-
-Lint rules are syntax-based, including Promise-chain checks. Type-aware floating-Promise analysis is not included.
-`check --typecheck` adds compiler diagnostics, such as unresolved TypeScript imports, rather than type-aware lint rules.
-
-Findings stay compact and immediately actionable:
-
-```text
-src/example.ts:4:7 [typescript/no-explicit-any] Unexpected any. Specify a different type.
-```
-
-GitHub Actions receives annotations unless you select an output format. Truncated output includes the command for an
-unlimited rerun.
-
-## 🔧 Customization
-
-Start with the generated configuration unchanged. Add an override only for a real repository-specific need; consumer
-values take precedence, while ignores and file overrides are additive.
-
-```ts
-import { createOxlintConfig } from '@apeck14/agent-lint'
-
-export default createOxlintConfig({
-  environment: 'universal',
-  framework: 'next',
-  testRunner: 'jest',
-  ignores: ['public/vendor/**'],
-  rules: {
-    'no-restricted-imports': [
-      'error',
-      {
-        paths: [{ name: 'legacy-client', message: 'Use the client in src/api/client.ts.' }]
-      }
-    ]
-  }
-})
-```
-
-The package also exports `createOxfmtConfig` with additive `ignores` and `overrides`, Tailwind v3/v4 configuration,
-and final formatter overrides. Set `tailwind: false` to disable Tailwind sorting.
-
-Repository-specific import restrictions are particularly useful for agents. Include the preferred replacement in the
-rule message so the diagnostic explains how to repair the problem.
-
-There are no install-time scripts or automatic hooks. `doctor` and `deadcode` are read-only.
-
-## License
-
-ISC
+</details>
