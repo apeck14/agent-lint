@@ -1,7 +1,4 @@
-# Agent instructions
-
 - Keep the public API and CLI small, deterministic, and cross-platform.
-- Never add install-time scripts or expose unsafe automatic fixes.
-- After edits, run `pnpm format`, then `pnpm check` and `pnpm test`.
-- After module or dependency changes, run `pnpm deadcode`.
-- After packaging or public API changes, run `pnpm package:check`.
+- No install-time scripts or unsafe automatic fixes.
+- After edits, run `pnpm format`, `pnpm check`, then `pnpm test` sequentially. Each rebuild clears `dist`.
+- Also run `pnpm deadcode` for module or dependency changes and `pnpm package:check` for packaging or public API changes.

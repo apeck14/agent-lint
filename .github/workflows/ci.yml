@@ -16,33 +16,50 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        node: [22.18.0, 24]
+        node: [22.18.0, 24, 26]
+        include:
+          - os: macos-latest
+            node: 24
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm test
+      - if: runner.os == 'macOS'
+        run: pnpm test:package
 
   package:
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm package:check
+      - name: Check a fresh npm consumer in a slim Linux container
+        run: |
+          tarball=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP")
+          docker run --rm -i --user node -v "$RUNNER_TEMP/$tarball:/tmp/agent-lint.tgz:ro" node:24-bookworm-slim sh -eu <<'SH'
+          cd "$(mktemp -d)"
+          echo '{"name":"consumer","private":true,"type":"module"}' > package.json
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev /tmp/agent-lint.tgz
+          npm ci --ignore-scripts --no-audit --no-fund
+          AGENT_LINT_SKIP_INSTALL=1 ./node_modules/.bin/agent-lint init
+          ./node_modules/.bin/agent-lint doctor
+          npm run check
+          SH
       - run: pnpm audit:prod

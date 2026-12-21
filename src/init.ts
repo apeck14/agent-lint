@@ -1,16 +1,18 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { accessSync, constants, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 
 import type { CommandResult, Finding } from './cli-types.js'
-import { COMPETING_CONFIG_NAMES, OXFMT_CONFIG_NAMES, OXLINT_CONFIG_NAMES } from './config-files.js'
+import { OXFMT_CONFIG_NAMES, OXLINT_CONFIG_NAMES } from './config-files.js'
+import { createOxfmtConfig } from './oxfmt-config.js'
 import { PACKAGE_NAME, PACKAGE_VERSION } from './package-metadata.js'
 import { runProcess } from './process.js'
 import {
+  assertInitBoundary,
   detectPackageManager,
   packageManagerAddArgs,
+  projectTools,
   readPackageJson,
-  type PackageJson,
-  type PackageManager
+  type PackageJson
 } from './project.js'
 import type { AgentLintEnvironment, AgentLintFramework, AgentLintTestRunner } from './types.js'
 
@@ -19,35 +21,18 @@ const AGENT_START = '<!-- agent-lint:start -->'
 const AGENT_END = '<!-- agent-lint:end -->'
 const GIT_ATTRIBUTES = '* text=auto eol=lf\n'
 
-const SCRIPT_VALUES: Record<string, string> = {
-  check: 'agent-lint check',
-  deadcode: 'agent-lint deadcode',
-  fix: 'agent-lint fix',
-  format: 'agent-lint format --write',
-  'format:check': 'agent-lint format --check',
-  lint: 'agent-lint lint',
-  'lint:fix': 'agent-lint lint --fix'
-}
+const CHECK_SCRIPT = 'agent-lint check'
+type FileChange = { file: string; content: string } | { file: string; from: string }
 
-function shouldTypecheck(cwd: string, packageJson: PackageJson): boolean {
-  if (packageJson.scripts?.typecheck) return true
-  const dependencies = allDependencies(packageJson)
-  const hasConfiguration = existsSync(join(cwd, 'tsconfig.json')) || existsSync(join(cwd, 'jsconfig.json'))
-  return Boolean(dependencies.typescript && hasConfiguration)
-}
-
-function desiredScripts(cwd: string, packageJson: PackageJson): Record<string, string> {
+function desiredScripts(typecheck: boolean): Record<string, string> {
   return {
-    ...SCRIPT_VALUES,
-    check: `agent-lint check${shouldTypecheck(cwd, packageJson) ? ' --typecheck' : ''}`
-  }
-}
-
-function allDependencies(packageJson: PackageJson): Record<string, string> {
-  return {
-    ...(packageJson.dependencies ?? {}),
-    ...(packageJson.devDependencies ?? {}),
-    ...(packageJson.peerDependencies ?? {})
+    check: typecheck ? `${CHECK_SCRIPT} --typecheck` : CHECK_SCRIPT,
+    deadcode: 'agent-lint deadcode',
+    fix: 'agent-lint fix',
+    format: 'agent-lint format --write',
+    'format:check': 'agent-lint format --check',
+    lint: 'agent-lint lint',
+    'lint:fix': 'agent-lint lint --fix'
   }
 }
 
@@ -57,13 +42,13 @@ function usableTestScript(script: string | undefined): boolean {
 
 function detectPreset(
   cwd: string,
-  packageJson: PackageJson
+  dependencies: Record<string, string>,
+  jestConfigured: boolean
 ): {
   environment: AgentLintEnvironment
   framework: AgentLintFramework
   testRunner: AgentLintTestRunner
 } {
-  const dependencies = allDependencies(packageJson)
   const hasFile = (names: string[]): boolean => names.some((name) => existsSync(join(cwd, name)))
   const hasNext =
     Boolean(dependencies.next) ||
@@ -71,7 +56,7 @@ function detectPreset(
   const hasReact = Boolean(dependencies.react || dependencies['react-dom'])
   const framework: AgentLintFramework = hasNext ? 'next' : hasReact ? 'react' : 'none'
   const hasJest =
-    Boolean(dependencies.jest || dependencies['@jest/core'] || packageJson.jest) ||
+    Boolean(dependencies.jest || dependencies['@jest/core'] || jestConfigured) ||
     hasFile([
       'jest.config.js',
       'jest.config.mjs',
@@ -107,8 +92,7 @@ function detectPreset(
   return { environment, framework, testRunner }
 }
 
-function oxlintConfig(cwd: string, packageJson: PackageJson): string {
-  const preset = detectPreset(cwd, packageJson)
+function oxlintConfig(preset: ReturnType<typeof detectPreset>): string {
   return `${MANAGED_FILE_MARKER}
 import { createOxlintConfig } from '@apeck14/agent-lint'
 
@@ -132,121 +116,78 @@ function setManagedFile(
   cwd: string,
   name: string,
   content: string,
-  dryRun: boolean,
+  changes: FileChange[],
   notes: string[],
   candidateNames: readonly string[]
 ): void {
   const path = join(cwd, name)
   const otherNames = candidateNames.filter((candidate) => candidate !== name && existsSync(join(cwd, candidate)))
-  if (!existsSync(path) && otherNames.length > 0) {
-    const alternateName = otherNames[0] ?? ''
-    const alternatePath = join(cwd, alternateName)
-    const current = readFileSync(alternatePath, 'utf8')
-    const canMigrate = otherNames.length === 1 && current.startsWith(MANAGED_FILE_MARKER)
-    if (!canMigrate) {
+  const [alternate] = otherNames
+  let current: string | undefined
+  if (existsSync(path)) {
+    if (alternate) notes.push(`preserved additional ${otherNames.join(', ')}; remove duplicate configuration manually`)
+    current = readFileSync(path, 'utf8')
+    if (!current.startsWith(MANAGED_FILE_MARKER)) {
+      const advice = current.includes(PACKAGE_NAME) ? '' : '; import the factory manually'
+      notes.push(`preserved custom ${name}${advice}`)
+      return
+    }
+  } else if (alternate) {
+    const alternatePath = join(cwd, alternate)
+    if (otherNames.length === 1 && /\.m?ts$/.test(alternate)) current = readFileSync(alternatePath, 'utf8')
+    if (!current?.startsWith(MANAGED_FILE_MARKER)) {
       notes.push(`preserved existing ${otherNames.join(', ')}; integrate ${name} manually`)
       return
     }
-    notes.push(`rename managed ${alternateName} to ${name}`)
-    if (dryRun) {
-      return
-    }
-    renameSync(alternatePath, path)
-  } else if (existsSync(path) && otherNames.length > 0) {
-    notes.push(`preserved additional ${otherNames.join(', ')}; remove duplicate configuration manually`)
-  }
-
-  if (existsSync(path)) {
-    const current = readFileSync(path, 'utf8')
-    if (!current.startsWith(MANAGED_FILE_MARKER)) {
-      notes.push(`preserved custom ${name}; import the factory manually`)
-      return
-    }
-    if (current === content) return
-    notes.push(`preserved customized ${name}; update factory options manually if detection changed`)
-    return
+    notes.push(`rename managed ${alternate} to ${name}`)
+    changes.push({ file: name, from: alternate })
   } else {
     notes.push(`create ${name}`)
+    changes.push({ file: name, content })
+    return
   }
 
-  if (!dryRun) writeFileSync(path, content, 'utf8')
-}
-
-function configFileNames(packageJson: PackageJson): {
-  oxfmt: string
-  oxlint: string
-} {
-  const extension = packageJson.type === 'module' ? 'ts' : 'mts'
-  return {
-    oxfmt: `oxfmt.config.${extension}`,
-    oxlint: `oxlint.config.${extension}`
-  }
+  if (current !== content)
+    notes.push(`preserved customized ${name}; update factory options manually if detection changed`)
 }
 
 function addScript(packageJson: PackageJson, name: string, value: string, notes: string[]): string | undefined {
   packageJson.scripts ??= {}
-  if (packageJson.scripts[name] === value) return name
-  if (packageJson.scripts[name] === SCRIPT_VALUES[name] && SCRIPT_VALUES[name] !== value) {
-    packageJson.scripts[name] = value
-    notes.push(`update package script ${name}`)
-    return name
-  }
-  if (packageJson.scripts[name] === undefined) {
-    packageJson.scripts[name] = value
-    notes.push(`add package script ${name}`)
-    return name
-  }
-
   const fallback = `agent:${name}`
-  if (packageJson.scripts[fallback] === value) return fallback
-  if (packageJson.scripts[fallback] === undefined) {
-    packageJson.scripts[fallback] = value
-    notes.push(`preserve ${name}; add package script ${fallback}`)
-    return fallback
+  for (const candidate of [name, fallback]) {
+    const current = packageJson.scripts[candidate]
+    if (current === value) return candidate
+    if (current === undefined) {
+      notes.push(`${candidate === name ? '' : `preserve ${name}; `}add package script ${candidate} -> ${value}`)
+    } else if (name === 'check' && current === CHECK_SCRIPT) {
+      notes.push(`update package script ${candidate} -> ${value}`)
+    } else {
+      continue
+    }
+    packageJson.scripts[candidate] = value
+    return candidate
   }
 
   notes.push(`preserved conflicting ${name} and ${fallback}; add ${value} manually`)
   return undefined
 }
 
-function scriptInvocation(
-  manager: PackageManager,
-  script: string | undefined,
-  command: string,
-  extra: string[] = []
-): string {
-  if (!script) {
-    const runner =
-      manager === 'pnpm'
-        ? 'pnpm exec'
-        : manager === 'yarn'
-          ? 'yarn exec'
-          : manager === 'bun'
-            ? 'bunx'
-            : 'npx --no-install'
-    return `${runner} agent-lint ${command} ${extra.join(' ')}`.trim()
-  }
-  if (manager === 'npm') return `npm run ${script}${extra.length > 0 ? ` -- ${extra.join(' ')}` : ''}`
-  return `${manager} run ${script}${extra.length > 0 ? ` ${extra.join(' ')}` : ''}`
-}
-
 function updateAgentInstructions(
   cwd: string,
-  manager: PackageManager,
-  scripts: Record<string, string | undefined>,
-  dryRun: boolean,
+  { fix, check, deadcode, test }: Record<string, string>,
+  changes: FileChange[],
   notes: string[]
 ): void {
-  const fix = scriptInvocation(manager, scripts.fix, 'fix', ['--changed'])
-  const check = scriptInvocation(manager, scripts.check, 'check')
-  const deadcode = scriptInvocation(manager, scripts.deadcode, 'deadcode')
-  const test = scripts.test ? scriptInvocation(manager, scripts.test, 'test') : undefined
-  const testInstruction = test ? ` Run relevant tests; run \`${test}\` for broad or shared changes.` : ''
+  const testInstruction = test ? ` Run relevant tests. Use \`${test}\` for broad or shared changes.` : ''
   const block = `${AGENT_START}
 
 ## Agent checks
 
-After code edits, run \`${fix}\`; if unrelated changes exist, replace \`--changed\` with only paths you edited. Before finishing, run \`${check}\`.${testInstruction} After adding, moving, or removing modules or dependencies, run \`${deadcode}\`. Fix causes; do not weaken rules or add ignores unless explicitly requested. Prefer real code paths; mock only external, nondeterministic, or prohibitively expensive boundaries.
+- After edits, run \`${fix}\`. If unrelated changes exist, replace \`--changed\` with only the paths you edited.
+- Before finishing, run \`${check}\`.${testInstruction}
+- After module or dependency changes, run \`${deadcode}\`.
+- Do not weaken rules or add ignores unless explicitly requested.
+
 ${AGENT_END}`
   const path = join(cwd, 'AGENTS.md')
   const current = existsSync(path) ? readFileSync(path, 'utf8') : ''
@@ -258,23 +199,22 @@ ${AGENT_END}`
   const end = current.indexOf(AGENT_END)
   let next: string
 
-  if (start >= 0 !== end >= 0 || (start >= 0 && end < start)) {
+  if (start === -1 && end === -1) {
+    const prefix = current.trimEnd()
+    next = `${prefix}${prefix ? '\n\n' : ''}${block}\n`
+  } else if (start >= 0 && end > start) {
+    next = `${current.slice(0, start)}${block}${current.slice(end + AGENT_END.length)}`
+  } else {
     notes.push('preserved malformed agent-lint block in AGENTS.md; repair its markers manually')
     return
   }
 
-  if (start >= 0 && end >= start) {
-    next = `${current.slice(0, start)}${block}${current.slice(end + AGENT_END.length)}`
-  } else {
-    next = `${current.trimEnd()}${current.trim() ? '\n\n' : ''}${block}\n`
-  }
-
   if (next === current) return
   notes.push(`${current ? 'update' : 'create'} AGENTS.md managed block`)
-  if (!dryRun) writeFileSync(path, next, 'utf8')
+  changes.push({ file: 'AGENTS.md', content: next })
 }
 
-function createClaudeImport(cwd: string, dryRun: boolean, notes: string[]): void {
+function createClaudeImport(cwd: string, changes: FileChange[], notes: string[]): void {
   const path = join(cwd, 'CLAUDE.md')
   if (existsSync(path)) {
     if (!readFileSync(path, 'utf8').includes('@AGENTS.md'))
@@ -282,94 +222,140 @@ function createClaudeImport(cwd: string, dryRun: boolean, notes: string[]): void
     return
   }
   notes.push('create CLAUDE.md import')
-  if (!dryRun) writeFileSync(path, '@AGENTS.md\n', 'utf8')
+  changes.push({ file: 'CLAUDE.md', content: '@AGENTS.md\n' })
 }
 
-function createGitAttributes(cwd: string, dryRun: boolean, notes: string[]): void {
+function createGitAttributes(cwd: string, changes: FileChange[], notes: string[]): void {
   const path = join(cwd, '.gitattributes')
   if (existsSync(path)) return
   notes.push('create .gitattributes with LF normalization')
-  if (!dryRun) writeFileSync(path, GIT_ATTRIBUTES, 'utf8')
-}
-
-function initFailure(cwd: string, message: string): CommandResult {
-  const finding: Finding = {
-    column: 1,
-    file: join(cwd, 'package.json'),
-    line: 1,
-    message,
-    rule: 'init/failed',
-    severity: 'error',
-    tool: 'init'
-  }
-  return { exitCode: 2, findings: [finding] }
+  changes.push({ file: '.gitattributes', content: GIT_ATTRIBUTES })
 }
 
 export async function initialize(cwd: string, dryRun: boolean): Promise<CommandResult> {
   const notes: string[] = []
-  let packageJson: PackageJson
-  let manager: PackageManager
-
+  const changes: FileChange[] = []
+  const completed: string[] = []
+  let file = 'package.json'
   try {
-    packageJson = readPackageJson(cwd)
-    manager = detectPackageManager(cwd, packageJson)
-  } catch (error) {
-    return initFailure(cwd, error instanceof Error ? error.message : String(error))
-  }
+    let packageJson = readPackageJson(cwd)
+    const manager = detectPackageManager(cwd, packageJson)
+    assertInitBoundary(cwd, packageJson)
+    const { dependencies, migrationAdvice } = projectTools(cwd, packageJson)
+    const preset = detectPreset(cwd, dependencies, Boolean(packageJson.jest))
+    const typecheck = packageJson.scripts?.typecheck
+      ? `${manager} run typecheck`
+      : dependencies.typescript && (existsSync(join(cwd, 'tsconfig.json')) || existsSync(join(cwd, 'jsconfig.json')))
+        ? 'local TypeScript'
+        : undefined
+    const scripts = desiredScripts(Boolean(typecheck))
+    notes.push(
+      `${dryRun ? 'init dry-run' : 'init'}: ${packageJson.name ?? basename(cwd)} (${cwd})`,
+      `package manager: ${manager}`,
+      `detected: ${preset.environment}, framework: ${preset.framework}, tests: ${preset.testRunner}, typecheck: ${typecheck ?? 'off'}`
+    )
 
-  const originalPackage = JSON.stringify(packageJson)
-  if (packageJson.devDependencies?.[PACKAGE_NAME] !== PACKAGE_VERSION) {
-    notes.push(`install ${PACKAGE_NAME}@${PACKAGE_VERSION} as an exact dev dependency`)
-    if (!dryRun && process.env.AGENT_LINT_SKIP_INSTALL !== '1') {
-      const [command, args] = packageManagerAddArgs(manager, `${PACKAGE_NAME}@${PACKAGE_VERSION}`)
-      const result = await runProcess(command, args, cwd)
-      if (result.exitCode !== 0)
-        return initFailure(cwd, result.stderr.trim() || result.stdout.trim() || 'Dependency installation failed')
-      packageJson = readPackageJson(cwd)
-    } else if (!dryRun) {
+    const original = JSON.stringify(packageJson)
+    const install = packageJson.devDependencies?.[PACKAGE_NAME] !== PACKAGE_VERSION
+    const args = packageManagerAddArgs(manager, `${PACKAGE_NAME}@${PACKAGE_VERSION}`)
+    const command = `${manager} ${args.join(' ')}`
+    if (install) {
+      notes.push(`install ${PACKAGE_NAME}@${PACKAGE_VERSION} as an exact dev dependency (${command})`)
       packageJson.devDependencies ??= {}
       packageJson.devDependencies[PACKAGE_NAME] = PACKAGE_VERSION
     }
+    const moveDependency = packageJson.dependencies?.[PACKAGE_NAME] !== undefined
+    if (moveDependency) notes.push(`remove ${PACKAGE_NAME} from production dependencies`)
+
+    const invocations: Record<string, string> = {}
+    const runner = manager === 'npm' ? 'npx --no-install' : manager === 'bun' ? 'bunx' : `${manager} exec`
+    for (const [name, value] of Object.entries(scripts)) {
+      const script = addScript(packageJson, name, value, notes)
+      if (name !== 'check' && name !== 'fix' && name !== 'deadcode') continue
+      invocations[name] = script ? `${manager} run ${script}` : `${runner} ${value}`
+      if (name === 'fix') invocations.fix += script && manager === 'npm' ? ' -- --changed' : ' --changed'
+    }
+    if (usableTestScript(packageJson.scripts?.test)) invocations.test = `${manager} run test`
+
+    for (file of [...OXLINT_CONFIG_NAMES, ...OXFMT_CONFIG_NAMES, '.gitattributes', 'AGENTS.md', 'CLAUDE.md']) {
+      const stat = statSync(join(cwd, file), { throwIfNoEntry: false })
+      if (stat && !stat.isFile()) throw new Error(`Expected ${file} to be a file. Move it aside before running init.`)
+    }
+    const extension = packageJson.type === 'module' ? 'ts' : 'mts'
+    setManagedFile(cwd, `oxlint.config.${extension}`, oxlintConfig(preset), changes, notes, OXLINT_CONFIG_NAMES)
+    setManagedFile(cwd, `oxfmt.config.${extension}`, oxfmtConfig(), changes, notes, OXFMT_CONFIG_NAMES)
+    createGitAttributes(cwd, changes, notes)
+    updateAgentInstructions(cwd, invocations, changes, notes)
+    createClaudeImport(cwd, changes, notes)
+
+    if (migrationAdvice) notes.push(migrationAdvice)
+
+    const updateManifest = moveDependency || JSON.stringify(packageJson) !== original
+    file = 'package.json'
+    if (updateManifest) accessSync(join(cwd, file), constants.W_OK)
+    if (changes.length || install) accessSync(cwd, constants.W_OK)
+    for (const change of changes) {
+      const path = join(cwd, change.file)
+      if (existsSync(path)) accessSync(path, constants.W_OK)
+    }
+    if (!updateManifest && !changes.length) notes.push('no changes')
+    if (dryRun) return { exitCode: 0, findings: [], notes }
+
+    if (install && process.env.AGENT_LINT_SKIP_INSTALL !== '1') {
+      const result = await runProcess(manager, args, cwd)
+      if (result.exitCode !== 0) {
+        const reason =
+          result.error?.message || result.stderr.trim() || result.stdout.trim() || 'Dependency installation failed'
+        throw new Error(`${command} failed. Check package.json and your lockfile before retrying.\n${reason}`)
+      }
+      completed.push(`${manager} install`)
+      // Keep metadata written by the package manager, including its version and dependency choices.
+      const installed = readPackageJson(cwd)
+      if (installed.devDependencies?.[PACKAGE_NAME] !== PACKAGE_VERSION)
+        throw new Error(`${manager} did not install ${PACKAGE_NAME}@${PACKAGE_VERSION} as an exact dev dependency.`)
+      packageJson = { ...installed, scripts: { ...installed.scripts, ...packageJson.scripts } }
+    }
+    if (updateManifest) {
+      if (packageJson.dependencies?.[PACKAGE_NAME] !== undefined) {
+        delete packageJson.dependencies[PACKAGE_NAME]
+        if (!Object.keys(packageJson.dependencies).length) delete packageJson.dependencies
+      }
+      const { format } = await import('oxfmt')
+      const formatted = await format(file, JSON.stringify(packageJson), createOxfmtConfig({ tailwind: false }))
+      if (formatted.errors.length) throw new Error(formatted.errors[0]?.message)
+      changes.unshift({ file, content: formatted.code })
+    }
+    for (const change of changes) {
+      file = change.file
+      const path = join(cwd, file)
+      if ('from' in change) renameSync(join(cwd, change.from), path)
+      else writeFileSync(path, change.content, 'utf8')
+      completed.push(file)
+    }
+    if (completed.length) {
+      notes.push(
+        'To verify setup in a trusted project, run',
+        `  ${runner} agent-lint doctor`,
+        `  ${invocations.check}`,
+        'Review existing findings before applying broad fixes.'
+      )
+    }
+    return { exitCode: 0, findings: [], notes }
+  } catch (error) {
+    const path = (error as NodeJS.ErrnoException).path
+    const finding: Finding = {
+      column: 1,
+      file: path ?? join(cwd, file),
+      line: 1,
+      message: error instanceof Error ? error.message : String(error),
+      rule: 'init/failed',
+      severity: 'error',
+      tool: 'init'
+    }
+    return {
+      exitCode: 2,
+      findings: [finding],
+      notes: completed.length ? [`completed before failure: ${completed.join(', ')}`] : []
+    }
   }
-
-  if (packageJson.devDependencies?.[PACKAGE_NAME] === PACKAGE_VERSION && packageJson.dependencies?.[PACKAGE_NAME]) {
-    delete packageJson.dependencies[PACKAGE_NAME]
-    if (Object.keys(packageJson.dependencies).length === 0) delete packageJson.dependencies
-    notes.push(`remove ${PACKAGE_NAME} from production dependencies`)
-  }
-
-  const selectedScripts: Record<string, string | undefined> = {}
-  for (const [name, value] of Object.entries(desiredScripts(cwd, packageJson))) {
-    selectedScripts[name] = addScript(packageJson, name, value, notes)
-  }
-  if (usableTestScript(packageJson.scripts?.test)) selectedScripts.test = 'test'
-
-  if (JSON.stringify(packageJson) !== originalPackage && !dryRun) {
-    writeFileSync(join(cwd, 'package.json'), `${JSON.stringify(packageJson, null, 2)}\n`, 'utf8')
-  }
-
-  const configs = configFileNames(packageJson)
-  setManagedFile(cwd, configs.oxlint, oxlintConfig(cwd, packageJson), dryRun, notes, OXLINT_CONFIG_NAMES)
-  setManagedFile(cwd, configs.oxfmt, oxfmtConfig(), dryRun, notes, OXFMT_CONFIG_NAMES)
-  createGitAttributes(cwd, dryRun, notes)
-  updateAgentInstructions(cwd, manager, selectedScripts, dryRun, notes)
-  createClaudeImport(cwd, dryRun, notes)
-
-  const dependencies = allDependencies(packageJson)
-  const competing = [
-    ...Object.keys(dependencies).filter(
-      (name) =>
-        name === 'eslint' ||
-        name === 'prettier' ||
-        name.startsWith('@eslint/') ||
-        name.includes('eslint-') ||
-        name.includes('prettier-')
-    ),
-    ...COMPETING_CONFIG_NAMES.filter((name) => existsSync(join(cwd, name)))
-  ]
-  if (competing.length > 0) notes.push(`review competing tooling before removal: ${competing.join(', ')}`)
-  if (dryRun && notes.length === 0) notes.push('init dry-run: no changes')
-  if (dryRun) notes.unshift('init dry-run')
-
-  return { exitCode: 0, findings: [], notes }
 }

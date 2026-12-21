@@ -21,7 +21,8 @@ export async function changedFiles(cwd: string, since?: string): Promise<string[
   if (since) {
     const mergeBase = await runProcess('git', ['merge-base', '--', since, 'HEAD'], cwd)
     if (mergeBase.exitCode !== 0 || !mergeBase.stdout.trim()) {
-      throw new Error(mergeBase.stderr.trim() || `Could not find a merge base for ${since}`)
+      const reason = mergeBase.stderr.trim() || `Could not find a merge base for ${since}`
+      throw new Error(`${reason}\nCheck the ref and fetch more history if this is a shallow clone.`)
     }
     branchFiles = await gitNames(cwd, [
       'diff',

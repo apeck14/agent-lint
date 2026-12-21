@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 
-import { createProject, jsonResult, read, run, write } from './helpers.mjs'
+import { createProject, jsonResult, read, run, snapshot, write } from './helpers.mjs'
 
 test('check is clean and format defaults to check mode', (t) => {
   const directory = createProject(t)
@@ -22,6 +23,24 @@ test('check is clean and format defaults to check mode', (t) => {
   assert.equal(read(directory, 'src/bad.ts'), 'export const message="hello";\n')
 })
 
+test('missing literal paths fail before any fixes and bracketed filenames still work', (t) => {
+  const directory = createProject(t)
+  const file = 'src/[id]/page.tsx'
+  const source = 'export let value=1;\n'
+  write(directory, file, source)
+
+  for (const command of ['check', 'fix']) {
+    const result = run(directory, [command, file, 'src/missing.ts', '--format', 'json'])
+    assert.equal(result.status, 2, result.stdout)
+    assert.match(jsonResult(result).findings[0].message, /src\/missing\.ts/)
+    assert.equal(read(directory, file), source)
+  }
+
+  const fixed = run(directory, ['fix', file])
+  assert.equal(fixed.status, 0, fixed.stdout)
+  assert.equal(read(directory, file), 'export const value = 1\n')
+})
+
 test('format write and safe lint fixes modify files', (t) => {
   const directory = createProject(t)
   write(directory, 'src/format.ts', 'export const message="hello";\n')
@@ -33,6 +52,100 @@ test('format write and safe lint fixes modify files', (t) => {
   const fixed = run(directory, ['lint', 'src/fix.ts', '--fix'])
   assert.equal(fixed.status, 0, fixed.stderr || fixed.stdout)
   assert.equal(read(directory, 'src/fix.ts'), 'export const value = 1\n')
+})
+
+test('lint reports stale directives and preserves suppressions still in use', (t) => {
+  const directory = createProject(t)
+  const directive = '// oxlint-disable-next-line no-debugger\n'
+  const source = `export const ready = true\n${directive}debugger\n`
+  write(directory, 'src/index.ts', directive + source)
+  write(directory, 'src/stale.js', '/* eslint-disable no-console */\nexport const ready = true\n')
+  const lint = run(directory, ['lint', 'src', '--format', 'json'])
+  assert.equal(lint.status, 1, lint.stdout)
+  assert.deepEqual(
+    jsonResult(lint).findings.map(({ file, rule }) => [file, rule]),
+    [
+      ['src/index.ts', 'oxlint/unused-disable'],
+      ['src/stale.js', 'oxlint/unused-disable']
+    ]
+  )
+
+  const result = run(directory, ['lint', 'src/index.ts', '--fix'])
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  assert.equal(read(directory, 'src/index.ts'), source)
+})
+
+test('lint --fix and fix report ambiguous expressions without changing their meaning', (t) => {
+  const directory = createProject(t)
+  const source = "export const missing = (obj: object) => !'id' in obj\nexport const check = (x: number) => x === NaN\n"
+  write(directory, 'src/index.ts', source)
+
+  // Formatting can clarify the existing precedence. Negating the whole comparison would change it.
+  const parenthesized = source.replace("!'id'", "(!'id')")
+  for (const [args, allowed] of [
+    [['lint', '--fix'], [source]],
+    [['fix'], [source, parenthesized]]
+  ]) {
+    const result = run(directory, [...args, 'src', '--format', 'json'])
+    assert.equal(result.status, 1, result.stderr || result.stdout)
+    assert.deepEqual(
+      jsonResult(result).findings.map(({ rule }) => rule),
+      ['eslint/no-unsafe-negation', 'eslint/use-isnan']
+    )
+
+    const output = read(directory, 'src/index.ts')
+    assert.ok(allowed.includes(output), output)
+  }
+})
+
+test('fix preserves side-effect import order and is idempotent', (t) => {
+  const directory = createProject(t)
+  write(directory, 'src/z-polyfill.js', "console.log('polyfill')\n")
+  write(directory, 'src/a-bootstrap.js', "console.log('bootstrap')\n")
+  write(directory, 'src/index.ts', 'import "./z-polyfill.js";\nimport "./a-bootstrap.js";\nexport let ready=true;\n')
+
+  const first = run(directory, ['fix', 'src'])
+  assert.equal(first.status, 0, first.stderr || first.stdout)
+  assert.equal(
+    read(directory, 'src/index.ts'),
+    "import './z-polyfill.js'\nimport './a-bootstrap.js'\nexport const ready = true\n"
+  )
+  const afterFirst = snapshot(directory)
+  const second = run(directory, ['fix', 'src'])
+  assert.equal(second.status, 0, second.stderr || second.stdout)
+  assert.deepEqual(snapshot(directory), afterFirst)
+})
+
+test('fix sorts named imports by default and can preserve initialization order', (t) => {
+  const entry =
+    "import { configured } from './configure.js'\nimport { ready } from './boot.js'\nconsole.log(configured, ready)\n"
+  for (const sortImports of [undefined, true, false]) {
+    const cwd = createProject(t, { oxfmt: { format: { sortImports } } })
+    write(cwd, 'src/configure.js', 'globalThis.session = { ready: true }\nexport const configured = true\n')
+    write(cwd, 'src/boot.js', 'export const ready = globalThis.session.ready\n')
+    write(cwd, 'src/start.js', entry)
+    const fixed = run(cwd, ['fix', 'src'])
+    assert.equal(fixed.status, 0, fixed.stderr || fixed.stdout)
+    if (sortImports === false) {
+      assert.equal(read(cwd, 'src/start.js'), entry)
+      assert.equal(execFileSync(process.execPath, ['src/start.js'], { cwd, encoding: 'utf8' }).trim(), 'true true')
+    } else {
+      assert.match(read(cwd, 'src/start.js'), /^import \{ ready \}/)
+    }
+  }
+})
+
+test('fix leaves generated files untouched even when passed explicitly', (t) => {
+  const directory = createProject(t)
+  const generated = ['src/client.generated.ts', 'src/generated/schema.ts']
+  const source = 'export let value=1;\n'
+  for (const file of generated) write(directory, file, source)
+  write(directory, 'src/index.ts', source)
+
+  const result = run(directory, ['fix', 'src/index.ts', ...generated])
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  assert.equal(read(directory, 'src/index.ts'), 'export const value = 1\n')
+  for (const file of generated) assert.equal(read(directory, file), source)
 })
 
 test('agent diagnostics are deterministic and capped', (t) => {
@@ -64,6 +177,14 @@ test('parse failures are findings and usage failures exit 2', (t) => {
   const usage = run(directory, ['check', 'src', '--changed'])
   assert.equal(usage.status, 2)
   assert.match(usage.stdout, /Paths cannot be combined/)
+  for (const args of [
+    ['check', '--format', 'json', 'src', '--changed'],
+    ['fix', '--bad-flag', '--format=json']
+  ]) {
+    const result = run(directory, args)
+    assert.equal(result.status, 2)
+    assert.equal(jsonResult(result).findings[0].rule, 'agent-lint/usage')
+  }
 
   for (const args of [
     ['fix', '--since', ''],
@@ -74,6 +195,47 @@ test('parse failures are findings and usage failures exit 2', (t) => {
     const invalid = run(directory, args)
     assert.equal(invalid.status, 2, invalid.stdout)
   }
+})
+
+test('doctor and check locate invalid configs without dumping runtime stacks', (t) => {
+  const directory = createProject(t)
+  write(directory, 'src/index.ts', 'export const ok = true\n')
+  write(
+    directory,
+    'oxlint.config.ts',
+    "console.warn('Loading Oxlint')\nexport default { rules: { 'no-such-rule': 'error' } }\n"
+  )
+  write(
+    directory,
+    'oxfmt.config.ts',
+    "console.log('Loading Oxfmt')\nawait import('./missing-config.mjs')\nexport default {}\n"
+  )
+  for (const args of [['doctor'], ['check', 'src']]) {
+    const result = run(directory, [...args, '--format', 'json'])
+    assert.equal(result.status, args[0] === 'doctor' ? 1 : 2, result.stdout)
+    const { findings } = jsonResult(result)
+    const messages = Object.fromEntries(findings.map(({ file, message }) => [file, message]))
+    assert.match(messages['oxlint.config.ts'], /no-such-rule/)
+    assert.match(messages['oxfmt.config.ts'], /missing-config/)
+    assert.ok(!findings.some(({ rule }) => rule === 'format'))
+    for (const message of Object.values(messages)) {
+      assert.ok(!message.includes('\u001b'))
+      assert.doesNotMatch(message, /node:internal/)
+    }
+  }
+})
+
+test('check attributes malformed nested JSONC to the failing configs', (t) => {
+  const directory = createProject(t)
+  write(directory, 'src/index.js', 'export const ok = true\n')
+  write(directory, 'src/.oxlintrc.jsonc', '{"rules":\n')
+  write(directory, 'src/.oxfmtrc.jsonc', '{"printWidth":\n')
+  const result = run(directory, ['check', 'src/index.js', '--format', 'json'])
+  assert.equal(result.status, 2, result.stdout)
+  assert.deepEqual(
+    jsonResult(result).findings.map(({ file }) => file),
+    ['src/.oxfmtrc.jsonc', 'src/.oxlintrc.jsonc']
+  )
 })
 
 test('paths beginning with a dash remain filenames through check and fix', (t) => {
@@ -97,6 +259,18 @@ test('truncated diagnostics put the unlimited rerun flag before the path separat
   assert.equal(unlimited.status, 1, unlimited.stdout)
   assert.equal(jsonResult(unlimited).total, 2)
   assert.equal(jsonResult(unlimited).omitted, 0)
+})
+
+test('format reports filenames that resemble progress output verbatim', (t) => {
+  const directory = createProject(t)
+  const files = ['  leading.ts', 'Checking code.ts', 'Finished in time.ts', 'Found it.ts', 'two files checked.ts']
+  for (const file of files) write(directory, file, 'export const value=1;\n')
+  const result = run(directory, ['format', '--format', 'json', ...files])
+  assert.equal(result.status, 1, result.stderr || result.stdout)
+  assert.deepEqual(
+    jsonResult(result).findings.map(({ file }) => file),
+    files
+  )
 })
 
 test('formatter failures remain visible alongside files needing formatting', (t) => {
@@ -150,13 +324,48 @@ test('consumer-installed tools cannot override the package engines', (t) => {
   assert.equal(result.status, 0, result.stderr || result.stdout)
 })
 
+test('undeclared names are errors in JavaScript and JSX while TypeScript handles its own globals', (t) => {
+  const directory = createProject(t, { oxlint: { environment: 'browser', framework: 'react' } })
+  write(directory, 'src/main.js', 'export const title = document.title + suffix\n')
+  write(directory, 'src/view.jsx', 'export const View = () => <p>{missing}</p>\n')
+  write(directory, 'src/view.tsx', 'export const TypedView = () => <p>{ambient}</p>\n')
+  write(directory, 'tools.config.js', 'export default process.env\n')
+
+  const result = run(directory, ['lint', '--format', 'json'])
+  assert.equal(result.status, 1, result.stdout)
+  assert.deepEqual(
+    jsonResult(result).findings.map(({ file, rule }) => [file, rule]),
+    [
+      ['src/main.js', 'eslint/no-undef'],
+      ['src/view.jsx', 'eslint/no-undef']
+    ]
+  )
+})
+
+test('only configured test globals are available and only in tests', (t) => {
+  for (const [testRunner, missing] of [
+    ['jest', [2]],
+    ['vitest', [1]],
+    ['both', []],
+    ['none', [1, 2]]
+  ]) {
+    const directory = createProject(t, { oxlint: { testRunner } })
+    write(directory, 'src/main.js', 'export const leaked = test\n')
+    write(directory, 'src/main.test.js', 'jest.fn()\nvi.fn()\n')
+    const result = run(directory, ['lint', 'src', '--format', 'json'])
+    assert.deepEqual(
+      jsonResult(result).findings.map(({ file, line, rule }) => [file, line, rule]),
+      [['src/main.js', 1, 'eslint/no-undef'], ...missing.map((line) => ['src/main.test.js', line, 'eslint/no-undef'])],
+      result.stdout
+    )
+  }
+})
+
 test('React hook checks cover ordinary TypeScript and respect consumer overrides', (t) => {
   const directory = createProject(t, { oxlint: { framework: 'react' } })
-  write(
-    directory,
-    'src/hooks.ts',
+  const conditionalHook =
     'export function useValue(enabled: boolean) {\n  if (enabled) return useState(0)\n  return null\n}\n'
-  )
+  write(directory, 'src/hooks.ts', conditionalHook)
   const invalid = run(directory, ['lint', 'src/hooks.ts', '--format', 'json'])
   assert.ok(
     jsonResult(invalid).findings.some((finding) => finding.rule === 'react-hooks/rules-of-hooks'),
@@ -168,11 +377,7 @@ test('React hook checks cover ordinary TypeScript and respect consumer overrides
   assert.equal(valid.status, 0, valid.stdout)
 
   const customized = createProject(t, { oxlint: { framework: 'react', rules: { 'react/rules-of-hooks': 'off' } } })
-  write(
-    customized,
-    'src/hooks.tsx',
-    'export function useValue(enabled: boolean) {\n  if (enabled) return useState(0)\n  return null\n}\n'
-  )
+  write(customized, 'src/hooks.tsx', conditionalHook)
   const overridden = run(customized, ['lint', 'src/hooks.tsx', '--format', 'json'])
   assert.equal(overridden.status, 0, overridden.stdout)
 })
@@ -193,32 +398,30 @@ test('repository import restrictions retain actionable repair messages', (t) => 
   assert.equal(agent.stdout.trim().split('\n').length, 1)
 })
 
-test('agent guardrails reject unsafe production assertions and commented-out tests', (t) => {
+test('non-null assertions are restricted in production and allowed in tests', (t) => {
   const directory = createProject(t, { oxlint: { testRunner: 'jest' } })
-  write(
-    directory,
-    'src/assertion.ts',
-    'export function length(value: string | undefined) {\n  return value!.length\n}\n'
+  const source = 'export function length(value: string | undefined) {\n  return value!.length\n}\n'
+  write(directory, 'src/assertion.ts', source)
+  write(directory, 'tests/assertion.test.ts', source)
+  const result = run(directory, ['lint', 'src', 'tests', '--format', 'json'])
+  assert.equal(result.status, 1, result.stdout)
+  assert.deepEqual(
+    jsonResult(result).findings.map(({ file, rule }) => [file, rule]),
+    [['src/assertion.ts', 'typescript/no-non-null-assertion']]
   )
-  const production = run(directory, ['lint', 'src/assertion.ts', '--format', 'json'])
-  assert.equal(production.status, 1)
-  assert.ok(jsonResult(production).findings.some((finding) => finding.rule === 'typescript/no-non-null-assertion'))
+})
 
-  write(
-    directory,
-    'tests/assertion.test.ts',
-    'export function length(value: string | undefined) {\n  return value!.length\n}\n'
-  )
-  const testAssertion = run(directory, ['lint', 'tests/assertion.test.ts', '--format', 'json'])
-  assert.equal(testAssertion.status, 0, testAssertion.stderr || testAssertion.stdout)
-
-  write(directory, 'tests/commented.test.ts', "// test('later', () => {})\n")
-  const commented = run(directory, ['lint', 'tests/commented.test.ts', '--format', 'json'])
-  assert.equal(commented.status, 1)
-  assert.ok(jsonResult(commented).findings.some((finding) => finding.rule === 'jest/no-commented-out-tests'))
-
-  write(directory, 'src/stale-disable.js', '/* eslint-disable no-console */\nexport const ready = true\n')
-  const staleDisable = run(directory, ['lint', 'src/stale-disable.js', '--format', 'json'])
-  assert.equal(staleDisable.status, 1)
-  assert.equal(jsonResult(staleDisable).findings[0].rule, 'oxlint/unused-disable')
+test('fix reports focused and commented-out tests without changing which tests run', (t) => {
+  const source = "// test('later', () => {})\ntest.only('focused', () => {})\n"
+  for (const testRunner of ['jest', 'vitest']) {
+    const directory = createProject(t, { oxlint: { testRunner } })
+    write(directory, 'src/example.test.ts', source)
+    const result = run(directory, ['fix', 'src', '--format', 'json'])
+    assert.equal(result.status, 1, result.stdout)
+    assert.deepEqual(
+      jsonResult(result).findings.map(({ rule }) => rule),
+      [`${testRunner}/no-commented-out-tests`, `${testRunner}/no-focused-tests`]
+    )
+    assert.equal(read(directory, 'src/example.test.ts'), source)
+  }
 })
