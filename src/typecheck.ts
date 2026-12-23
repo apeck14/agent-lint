@@ -5,6 +5,7 @@ import { stripVTControlCharacters } from 'node:util'
 
 import type { CommandResult, Finding, RunResult } from './cli-types.js'
 import { runProcess } from './process.js'
+import type { PackageJson, PackageManager } from './project.js'
 import { detectPackageManager, readPackageJson } from './project.js'
 
 const TYPESCRIPT_DIAGNOSTIC = /^(?:(.+)\((\d+),(\d+)\):\s+)?(error|warning)\s+(TS\d+):\s+(.+)$/
@@ -72,12 +73,18 @@ function parseOutput(result: RunResult, cwd: string, config = 'tsconfig.json'): 
   return { exitCode: 1, findings }
 }
 
-function resolveTypeScript(cwd: string): string | undefined {
+function resolveTypeScript(cwd: string, forScript: boolean): string | undefined {
   try {
     const require = createRequire(join(cwd, 'package.json'))
     // TypeScript 7 exports its manifest but hides the compiler subpath.
-    const root = dirname(require.resolve('typescript/package.json'))
-    const compiler = join(root, 'bin/tsc')
+    const manifest = require.resolve('typescript/package.json')
+    if (forScript) {
+      // Leave older compilers and replacement packages to the project's own script.
+      const { name, version } = JSON.parse(readFileSync(manifest, 'utf8')) as { name: string; version: string }
+      const [major = 0, minor = 0] = version.split('.').map(Number)
+      if (name !== 'typescript' || major < 5 || (major === 5 && minor < 6)) return
+    }
+    const compiler = join(dirname(manifest), 'bin/tsc')
     return statSync(compiler).isFile() ? compiler : undefined
   } catch {
     return undefined
@@ -98,15 +105,42 @@ function recursiveTypecheck(scripts: Record<string, string>, name = 'typecheck',
   if (active.has(name)) return true
   const script = scripts[name]
   if (!script) return false
-  if (/\bagent-lint(?:\.cmd)?\b/.test(script)) return true
+  // A checkout named agent-lint can occur in an absolute path to any other tool.
+  if (/\bagent-lint(?:\.cmd|[/\\]dist[/\\]cli\.js)?(?=$|[\s"'@;&|()<>])/.test(script)) return true
 
   const next = new Set(active)
   next.add(name)
   return referencedScripts(script, scripts).some((reference) => recursiveTypecheck(scripts, reference, next))
 }
 
-export async function prepareDirectTypecheck(cwd: string): Promise<CommandResult | { binary: string; config: string }> {
+export async function prepareTypecheck(
+  cwd: string,
+  packageJson: PackageJson,
+  doctorNotes?: string[]
+): Promise<CommandResult | { manager: PackageManager } | { binary: string; config: string }> {
+  const { scripts } = packageJson
   const config = ['tsconfig.json', 'jsconfig.json'].find((name) => existsSync(join(cwd, name)))
+  let manager: PackageManager | undefined
+  if (scripts?.typecheck) {
+    if (recursiveTypecheck(scripts)) {
+      return typecheckFailure(
+        cwd,
+        'typescript/recursive-script',
+        'The typecheck script would recurse directly or through another package script'
+      )
+    }
+    manager = detectPackageManager(cwd, packageJson)
+    // Only skip a package-manager launch for the two plain root compiler commands.
+    if (
+      !/^tsc --noEmit(?: --pretty false)?$/.test(scripts.typecheck.trim()) ||
+      scripts.pretypecheck ||
+      scripts.posttypecheck ||
+      config !== 'tsconfig.json' ||
+      !(packageJson.dependencies?.typescript || packageJson.devDependencies?.typescript)
+    )
+      return { manager }
+  }
+
   if (!config) {
     return typecheckFailure(
       cwd,
@@ -115,21 +149,31 @@ export async function prepareDirectTypecheck(cwd: string): Promise<CommandResult
     )
   }
 
-  const binary = resolveTypeScript(cwd)
+  const binary = resolveTypeScript(cwd, Boolean(manager))
   if (!binary) {
+    if (manager) return { manager }
     return typecheckFailure(cwd, 'typescript/not-installed', 'TypeScript is not installed in this repository', config)
   }
 
-  // Let the project's compiler resolve JSONC, extends and includes only for possible solution configs.
-  if (readFileSync(join(cwd, config), 'utf8').includes('references')) {
+  // Resolve JSONC and inherited options with the project's compiler, off the normal check path.
+  if ((doctorNotes && manager) || readFileSync(join(cwd, config), 'utf8').includes('references')) {
     const result = await runProcess(process.execPath, [binary, '--showConfig', '--pretty', 'false', '-p', config], cwd)
     if (result.exitCode !== 0) return parseOutput(result, cwd, config)
-    const { references, files } = JSON.parse(result.stdout) as { references?: unknown[]; files?: string[] }
+    const { references, files, compilerOptions } = JSON.parse(result.stdout) as {
+      references?: unknown[]
+      files?: string[]
+      compilerOptions?: { noCheck?: boolean }
+    }
+    if (manager && compilerOptions?.noCheck) {
+      doctorNotes?.push(
+        `advice: ${manager} run typecheck skips type errors because noCheck is enabled. Add --noCheck false to the script or use agent-lint check --typecheck.`
+      )
+    }
     if (references?.length && !files?.length) {
       return typecheckFailure(
         cwd,
         'typescript/project-references',
-        `${config} references other projects but has no input files. Add a typecheck script to package.json that checks the referenced projects.`,
+        `${config} references other projects but has no input files. Use a typecheck script that checks the referenced projects.`,
         config
       )
     }
@@ -138,23 +182,9 @@ export async function prepareDirectTypecheck(cwd: string): Promise<CommandResult
 }
 
 export async function runTypecheck(cwd: string): Promise<CommandResult> {
-  const packageJson = readPackageJson(cwd)
-
-  if (packageJson.scripts?.typecheck) {
-    if (recursiveTypecheck(packageJson.scripts)) {
-      return typecheckFailure(
-        cwd,
-        'typescript/recursive-script',
-        'The typecheck script would recurse directly or through another package script'
-      )
-    }
-
-    const manager = detectPackageManager(cwd, packageJson)
-    return parseOutput(await runProcess(manager, ['run', 'typecheck'], cwd), cwd)
-  }
-
-  const prepared = await prepareDirectTypecheck(cwd)
+  const prepared = await prepareTypecheck(cwd, readPackageJson(cwd))
   if ('findings' in prepared) return prepared
+  if ('manager' in prepared) return parseOutput(await runProcess(prepared.manager, ['run', 'typecheck'], cwd), cwd)
   const { binary, config } = prepared
   const args = [binary, '--noEmit', '--noCheck', 'false', '--pretty', 'false', '-p', config]
   return parseOutput(await runProcess(process.execPath, args, cwd), cwd, config)

@@ -178,17 +178,18 @@ function planScript(
 
 function updateAgentInstructions(
   cwd: string,
-  { fix, check, deadcode, test }: Record<string, string>,
+  { quickCheck, fix, check, deadcode, test }: Record<string, string>,
   changes: FileChange[],
   notes: string[]
 ): void {
-  const testInstruction = test ? ` For broad or shared changes, also run \`${test}\`.` : ''
+  const testInstruction = test ? ` (\`${test}\` for the full suite)` : ''
   const block = `${AGENT_START}
 
 ## Agent checks
 
-- After edits, run \`${fix}\`. If unrelated changes exist, replace \`--changed\` with only the paths you edited.
-- Before finishing, run \`${check}\`.${testInstruction}
+- Check edited files together with \`${quickCheck} <paths>\`.
+- Only if needed, run \`${fix} <paths>\` on affected files, then recheck them.
+- Before finishing substantive changes, run \`${check}\` and relevant tests${testInstruction}.
 - After module or dependency changes, run \`${deadcode}\`.
 - Do not weaken rules or add ignores unless explicitly requested.
 
@@ -249,7 +250,7 @@ export async function initialize(cwd: string, dryRun: boolean): Promise<CommandR
     const preset = detectPreset(cwd, dependencies, Boolean(packageJson.jest))
     const scripts = packageJson.scripts ?? {}
     const typecheck = scripts.typecheck
-      ? `${manager} run typecheck`
+      ? 'project typecheck script'
       : dependencies.typescript && (existsSync(join(cwd, 'tsconfig.json')) || existsSync(join(cwd, 'jsconfig.json')))
         ? 'local TypeScript'
         : undefined
@@ -267,13 +268,13 @@ export async function initialize(cwd: string, dryRun: boolean): Promise<CommandR
     if (moveDependency) notes.push(`remove ${PACKAGE_NAME} from production dependencies`)
 
     const scriptUpdates: Record<string, string> = {}
-    const invocations: Record<string, string> = {}
     const runner = manager === 'npm' ? 'npx --no-install' : manager === 'bun' ? 'bunx' : `${manager} exec`
+    const invocations: Record<string, string> = { quickCheck: `${runner} ${CHECK_SCRIPT}` }
     for (const [name, value] of Object.entries(desiredScripts(Boolean(typecheck)))) {
       const script = planScript(scripts, scriptUpdates, name, value, notes)
       if (name !== 'check' && name !== 'fix' && name !== 'deadcode') continue
       invocations[name] = script ? `${manager} run ${script}` : `${runner} ${value}`
-      if (name === 'fix') invocations.fix += script && manager === 'npm' ? ' -- --changed' : ' --changed'
+      if (name === 'fix' && script && manager === 'npm') invocations.fix += ' --'
     }
     if (usableTestScript(scripts.test)) invocations.test = `${manager} run test`
 

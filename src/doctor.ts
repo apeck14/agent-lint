@@ -7,7 +7,7 @@ import { PACKAGE_NAME, PACKAGE_VERSION } from './package-metadata.js'
 import { probeTool, runProcess, TOOL_NAMES } from './process.js'
 import { detectPackageManager, projectTools, readPackageJson } from './project.js'
 import { configError, toolStartupMessage } from './tool-results.js'
-import { prepareDirectTypecheck } from './typecheck.js'
+import { prepareTypecheck } from './typecheck.js'
 
 const WALK_IGNORES = new Set([
   '.cache',
@@ -193,8 +193,8 @@ export async function runDoctor(cwd: string): Promise<CommandResult> {
 
   const scripts = packageJson.scripts ?? {}
   const checkScripts = ['check', 'agent:check'].filter((name) => scripts[name]?.includes('agent-lint check'))
-  if (!scripts.typecheck && checkScripts.some((name) => scripts[name]?.includes('--typecheck'))) {
-    const prepared = await prepareDirectTypecheck(cwd)
+  if (scripts.typecheck || checkScripts.some((name) => scripts[name]?.includes('--typecheck'))) {
+    const prepared = await prepareTypecheck(cwd, packageJson, notes)
     if ('findings' in prepared) findings.push(...prepared.findings)
   }
   if (!isPackageRepository) {
@@ -213,7 +213,7 @@ export async function runDoctor(cwd: string): Promise<CommandResult> {
   const workflows = gitlab ? [] : workflowFiles(cwd)
   if (workflows.length > 0) {
     const content = workflows.map((path) => readFileSync(path, 'utf8')).join('\n')
-    const selfCheck = isPackageRepository && /\bpnpm\s+(?:run\s+)?check\b/.test(content)
+    const selfCheck = isPackageRepository && /\bpnpm\s+(?:run\s+)?(?:check|verify)\b/.test(content)
     if (
       !selfCheck &&
       !content.includes('agent-lint check') &&

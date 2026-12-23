@@ -1,4 +1,4 @@
 - Keep the public API and CLI small, deterministic, and cross-platform.
 - No install-time scripts or unsafe automatic fixes.
-- After edits, run `pnpm format`, `pnpm check`, then `pnpm test` sequentially. Each rebuild clears `dist`.
+- After edits, run `pnpm format` then `pnpm verify` sequentially. Each build clears `dist`.
 - Also run `pnpm deadcode` for module or dependency changes and `pnpm package:check` for packaging or public API changes.

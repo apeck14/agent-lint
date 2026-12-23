@@ -23,11 +23,12 @@ and test runner settings for tools declared only in child packages.
 
 ## Keep fixes scoped
 
-`npm run fix -- --changed` or `pnpm run fix --changed` fixes **whole files**, including staged, unstaged,
-and untracked edits. An empty Git selection does nothing.
+Check edited files together, for example `pnpm exec agent-lint check src/a.ts src/b.ts`. Fix only affected
+files and recheck them. The full `check` script can also run project-wide TypeScript checks.
 
-To avoid unrelated edits, pass paths or quoted file globs such as `agent-lint fix "src/**/*.{ts,tsx}"`.
-Route segments like `[id]` are literal. Missing paths, unmatched globs and `!` exclusions fail before writes.
+`fix --changed` rewrites **whole files** with staged, unstaged or untracked edits. For a narrower selection,
+pass paths or quoted globs such as `"src/**/*.{ts,tsx}"`. Route segments like `[id]` are literal.
+Missing paths, unmatched globs and `!` exclusions fail before writes.
 
 Even named imports can depend on initialization order. To opt back into sorting, use
 `createOxfmtConfig({ format: { sortImports: { sortSideEffects: false } } })`.
@@ -35,10 +36,13 @@ Svelte formatting is opt-in via `format: { svelte: true }`.
 
 ## TypeScript
 
-`check --typecheck` prefers your project's `typecheck` script. Otherwise it runs local TypeScript **5.6+**
-against `tsconfig.json` or `jsconfig.json`, disabling emit and overriding `noCheck`. Paths and Git filters
-only narrow linting and formatting. For project references, provide a root `typecheck` script that checks
-every project. A root `tsc --noEmit` can miss referenced projects.
+`check --typecheck` runs your project's custom `typecheck` script through its package manager.
+For plain `tsc --noEmit` (optionally with `--pretty false`) without hooks, it runs declared local
+TypeScript **5.6+** directly against the root `tsconfig.json`. With no script it also supports `jsconfig.json`.
+Direct checks override `noCheck` and disable emit. Run `doctor` to spot a standalone script that skips type errors.
+
+Paths and Git filters only narrow linting and formatting. For project references, provide a root
+`typecheck` script that checks every project. A root `tsc --noEmit` can miss referenced projects.
 
 For [type-aware lint rules](https://oxc.rs/docs/guide/usage/linter/type-aware) such as
 `typescript/no-floating-promises`, install `oxlint-tsgolint@7.1.2000` as a root dev dependency and add

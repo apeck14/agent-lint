@@ -31,8 +31,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
-      - run: pnpm test
+      - run: pnpm verify
       - if: runner.os == 'macOS'
         run: pnpm test:package
 

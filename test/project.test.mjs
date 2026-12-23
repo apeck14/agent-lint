@@ -248,6 +248,33 @@ test('direct checking catches errors with inherited noCheck and TypeScript 7.1 i
   assert.equal(existsSync(join(directory, 'src/index.js')), false)
 })
 
+test('plain typecheck scripts skip the package manager and override inherited noCheck', (t) => {
+  const directory = createProject(t, {
+    packageJson: { devDependencies: { typescript: '*' }, scripts: { typecheck: 'tsc --noEmit --pretty false' } }
+  })
+  linkTypeScript(directory)
+  write(directory, 'base.json', '{"compilerOptions":{"noCheck":true}}\n')
+  write(directory, 'tsconfig.json', '{"extends":"./base.json","include":["src"]}\n')
+  write(directory, 'src/index.ts', 'export const value: string = 1\n')
+  const result = run(directory, typecheckArgs, { env: { PATH: directory } })
+  assert.equal(result.status, 1, result.stdout)
+  assert.equal(jsonResult(result).findings[0].rule, 'TS2322')
+  const doctor = jsonResult(run(directory, ['doctor', '--format', 'json']))
+  assert.match(doctor.notes.join('\n'), /npm run typecheck.*--noCheck false/)
+})
+
+test('a plain compiler command with a pretypecheck hook still runs through the package manager', (t) => {
+  const scripts = { pretypecheck: 'node generate.cjs', typecheck: 'tsc --noEmit' }
+  const directory = createProject(t, { packageJson: { devDependencies: { typescript: '*' }, scripts } })
+  linkTypeScript(directory)
+  write(directory, 'tsconfig.json', '{"include":["src"]}\n')
+  write(directory, 'src/index.ts', 'export const ready = true\n')
+  write(directory, 'generate.cjs', "console.error('Generation failed')\nprocess.exitCode = 1\n")
+  const result = run(directory, typecheckArgs)
+  assert.equal(result.status, 2, result.stdout)
+  assert.match(jsonResult(result).findings[0].message, /Generation failed/)
+})
+
 test('project references require a typecheck script only when the root has no inputs', (t) => {
   const scripts = { check: 'agent-lint check --typecheck' }
   const directory = createProject(t, { packageJson: { scripts } })
@@ -329,9 +356,10 @@ test('failed typecheck scripts without compiler diagnostics report one execution
 })
 
 test('typecheck prefers the project script over a config and rejects recursion', (t) => {
-  const clean = createProject(t, {
-    packageJson: { scripts: { typecheck: 'node -e "process.exit(0)"' } }
-  })
+  const clean = createProject(t)
+  const scripts = { typecheck: `node "${join(clean, 'agent-lint/compiler.cjs')}"` }
+  write(clean, 'package.json', JSON.stringify({ type: 'module', scripts }))
+  write(clean, 'agent-lint/compiler.cjs', 'process.exitCode = 0\n')
   write(clean, 'src/index.ts', 'export const value = true\n')
   write(clean, 'tsconfig.json', '{}\n')
   const result = run(clean, typecheckArgs)

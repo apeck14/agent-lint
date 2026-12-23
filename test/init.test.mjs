@@ -201,7 +201,7 @@ test('init only recommends a factory import for custom configs missing agent-lin
 })
 
 test('init preserves custom files and script collisions', (t) => {
-  const directory = createPinnedProject(t, { scripts: { check: 'custom-check' } })
+  const directory = createPinnedProject(t, { scripts: { check: 'custom-check', fix: 'custom-fix' } })
   write(directory, 'oxlint.config.ts', 'export default { rules: {} }\n')
   const result = run(directory, ['init', '--format', 'json'])
   assert.equal(result.status, 0, result.stderr || result.stdout)
@@ -212,7 +212,8 @@ test('init preserves custom files and script collisions', (t) => {
   assert.equal(packageJson.scripts['agent:check'], 'agent-lint check')
   assert.match(jsonResult(result).notes.join('\n'), /npx --no-install agent-lint doctor\s+npm run agent:check/)
   const instructions = read(directory, 'AGENTS.md')
-  assert.match(instructions, /npm run fix -- --changed/)
+  assert.match(instructions, /npx --no-install agent-lint check <paths>/)
+  assert.match(instructions, /npm run agent:fix -- <paths>/)
   assert.match(instructions, /npm run agent:check/)
   assert.doesNotMatch(instructions, /npm run test/)
 
@@ -272,11 +273,11 @@ test('init makes local typechecking and existing tests part of the final agent w
   assert.equal(read(directory, '.gitattributes'), '* text=auto eol=lf\n')
   const instructions = read(directory, 'AGENTS.md')
   assert.ok(instructions.trim().split(/\s+/).length <= 100)
-  assert.match(instructions, /pnpm run fix --changed/)
+  assert.match(instructions, /pnpm exec agent-lint check <paths>.*\n.*pnpm run fix <paths>/)
   assert.match(instructions, /pnpm run check/)
   assert.match(instructions, /pnpm run test/)
   assert.match(instructions, /pnpm run deadcode/)
-  assert.match(instructions, /replace `--changed` with only the paths you edited/)
+  assert.doesNotMatch(instructions, /--changed/)
   assert.match(instructions, /do not weaken rules or add ignores unless explicitly requested/i)
 })
 
