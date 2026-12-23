@@ -48,6 +48,21 @@ test('fix --changed treats a leading ! as part of the filename, never a formatte
   assert.equal(read(directory, '!urgent.ts'), 'export const value = 1\n')
 })
 
+test('fix --changed skips tracked files under newly ignored directories', (t) => {
+  const directory = createProject(t)
+  write(directory, 'src/cache/data.ts', 'export const value = 0\n')
+  initializeRepository(directory)
+  write(directory, 'src/.gitignore', 'cache/\n')
+  const source = 'export let value=1;\n'
+  write(directory, 'src/cache/data.ts', source)
+  write(directory, 'src/main.ts', source)
+
+  const result = run(directory, ['fix', '--changed'])
+  assert.equal(result.status, 0, result.stdout)
+  assert.equal(read(directory, 'src/cache/data.ts'), source)
+  assert.equal(read(directory, 'src/main.ts'), 'export const value = 1\n')
+})
+
 test('fix --changed does not descend into an untracked repository', (t) => {
   const directory = createProject(t)
   initializeRepository(directory)

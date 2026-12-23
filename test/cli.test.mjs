@@ -65,6 +65,20 @@ test('lint and formatting share glob matches and respect ignored files and liter
   assert.equal(read(directory, 'src/(shop)/i/page.tsx'), source)
 })
 
+test('glob fixes respect directory ignores independently for lint and format', (t) => {
+  const directory = createProject(t)
+  const source = 'export let value=1;\n'
+  write(directory, '.eslintignore', 'src/cache/\nsrc/legacy/\n')
+  write(directory, '.prettierignore', 'src/cache/\n')
+  for (const path of ['src/cache/data.ts', 'src/legacy/index.ts', 'src/main.ts']) write(directory, path, source)
+
+  const result = run(directory, ['fix', 'src/**/*.ts'])
+  assert.equal(result.status, 0, result.stdout)
+  assert.equal(read(directory, 'src/cache/data.ts'), source)
+  assert.equal(read(directory, 'src/legacy/index.ts'), 'export let value = 1\n')
+  assert.equal(read(directory, 'src/main.ts'), 'export const value = 1\n')
+})
+
 test('format write and safe lint fixes modify files', (t) => {
   const directory = createProject(t)
   write(directory, 'src/format.ts', 'export const message="hello";\n')

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-import { existsSync } from 'node:fs'
-import { join, sep } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import type { CommandResult, Finding, SharedOptions } from './cli-types.js'
@@ -170,6 +170,16 @@ async function selectedPaths(options: CliOptions, cwd: string): Promise<{ notes:
 }
 
 async function lint(cwd: string, paths: string[], fix: boolean): Promise<CommandResult> {
+  // Oxlint skips ignored directories during traversal but misses their children passed as files.
+  const ignoreFile = join(cwd, '.eslintignore')
+  if (paths.some((path) => path !== '.') && existsSync(ignoreFile)) {
+    const { default: ignore } = await import('ignore')
+    const rules = ignore({ ignorecase: false }).add(readFileSync(ignoreFile, 'utf8'))
+    paths = paths.filter((path) => {
+      const file = relative(cwd, path)
+      return !ignore.isPathValid(file) || !rules.ignores(file)
+    })
+  }
   if (paths.length === 0) return { exitCode: 0, findings: [] }
   const args = ['--format', 'json', '--no-error-on-unmatched-pattern', ...(fix ? ['--fix'] : []), '--', ...paths]
   return parseOxlint(await runNodePackageBin('oxlint', args, cwd), cwd)

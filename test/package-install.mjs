@@ -54,7 +54,7 @@ try {
   pnpm(['install', '--prefer-offline', '--ignore-scripts'], consumer)
 
   const manifest = JSON.parse(read(installedRoot, 'package.json'))
-  assert.deepEqual(Object.keys(manifest.dependencies).sort(), ['globster', 'knip', 'oxfmt', 'oxlint'])
+  assert.deepEqual(Object.keys(manifest.dependencies).sort(), ['globster', 'ignore', 'knip', 'oxfmt', 'oxlint'])
   for (const lifecycle of ['install', 'postinstall', 'preinstall', 'prepare']) {
     assert.equal(manifest.scripts?.[lifecycle], undefined)
   }

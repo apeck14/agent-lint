@@ -1,5 +1,5 @@
 import { lstatSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { resolve, sep } from 'node:path'
 
 import { runProcess } from './process.js'
 import { isGitRepository } from './project.js'
@@ -43,10 +43,17 @@ export async function changedFiles(cwd: string, since?: string): Promise<string[
     gitNames(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', '.'])
   ])
 
-  return (
-    [...new Set([...branchFiles, ...unstagedFiles, ...stagedFiles, ...untrackedFiles])]
-      // Git can list a submodule or an embedded repository as one changed path.
-      .filter((path) => lstatSync(resolve(cwd, path), { throwIfNoEntry: false })?.isFile())
-      .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
-  )
+  const paths = new Set([...branchFiles, ...unstagedFiles, ...stagedFiles, ...untrackedFiles])
+  if (!paths.size) return []
+  // Git still lists tracked files under ignored directories. Explicit file arguments bypass both tools' Git ignores.
+  const { createGitignore } = await import('globster')
+  const gitignore = createGitignore(cwd)
+  return [...paths]
+    .filter((path) => {
+      const file = resolve(cwd, path)
+      return (
+        lstatSync(file, { throwIfNoEntry: false })?.isFile() && !gitignore.isIgnored(file.replaceAll(sep, '/'), false)
+      )
+    })
+    .sort()
 }
