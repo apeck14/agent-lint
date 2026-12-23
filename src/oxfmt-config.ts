@@ -93,7 +93,8 @@ export function createOxfmtConfig(options: OxfmtPresetOptions = {}): Oxfmtrc {
     printWidth: 120,
     semi: false,
     singleQuote: true,
-    sortImports: { sortSideEffects: false },
+    // Even named imports can depend on module initialization order.
+    sortImports: false,
     sortPackageJson: { sortScripts: false },
     sortTailwindcss: tailwindConfig(options.tailwind, cwd),
     tabWidth: 2,

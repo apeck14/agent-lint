@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      globster:
+        specifier: 1.0.2
+        version: 1.0.2
       knip:
         specifier: 6.57.0
         version: 6.57.0

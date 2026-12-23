@@ -12,10 +12,6 @@ test('check is clean and format defaults to check mode', (t) => {
   assert.equal(clean.status, 0, clean.stderr || clean.stdout)
   assert.equal(jsonResult(clean).total, 0)
 
-  const unmatched = run(directory, ['check', 'missing/**/*.ts', '--format', 'json'])
-  assert.equal(unmatched.status, 0, unmatched.stderr || unmatched.stdout)
-  assert.equal(jsonResult(unmatched).total, 0)
-
   write(directory, 'src/bad.ts', 'export const message="hello";\n')
   const format = run(directory, ['format', 'src/bad.ts', '--format', 'json'])
   assert.equal(format.status, 1)
@@ -23,22 +19,50 @@ test('check is clean and format defaults to check mode', (t) => {
   assert.equal(read(directory, 'src/bad.ts'), 'export const message="hello";\n')
 })
 
-test('missing literal paths fail before any fixes and bracketed filenames still work', (t) => {
+test('invalid path selections fail before either tool writes', (t) => {
   const directory = createProject(t)
-  const file = 'src/[id]/page.tsx'
-  const source = 'export let value=1;\n'
-  write(directory, file, source)
+  write(directory, 'src/main.ts', 'export let value=1;\n')
+  write(directory, 'other.ts', 'export let other=2;\n')
+  const before = snapshot(directory)
 
-  for (const command of ['check', 'fix']) {
-    const result = run(directory, [command, file, 'src/missing.ts', '--format', 'json'])
+  for (const args of [
+    ['check', 'src/missing.ts'],
+    ['check', 'missing/**/*.ts'],
+    ['fix', 'src', 'src/missing.ts'],
+    ['fix', 'src/*.ts', 'missing/**/*.ts'],
+    ['fix', 'src', '!src/main.ts'],
+    ['format', '--write', '!missing.ts']
+  ]) {
+    const result = run(directory, [...args, '--format', 'json'])
     assert.equal(result.status, 2, result.stdout)
-    assert.match(jsonResult(result).findings[0].message, /src\/missing\.ts/)
-    assert.equal(read(directory, file), source)
+    assert.match(jsonResult(result).findings[0].message, /missing|exclusion/i)
+    assert.deepEqual(snapshot(directory), before)
   }
+})
 
-  const fixed = run(directory, ['fix', file])
+test('lint and formatting share glob matches and respect ignored files and literal routes', (t) => {
+  const directory = createProject(t)
+  const file = 'src/(shop)/[id]/page.tsx'
+  const source = 'export let value=1;\n'
+  write(directory, 'src/.gitignore', 'cache/\n')
+  for (const path of [file, 'src/cache/ignored.tsx', 'src/(shop)/i/page.tsx', 'src/other.js']) {
+    write(directory, path, source)
+  }
+  const result = run(directory, ['check', 'src/**/*.{ts,tsx}', file, '--format', 'json'])
+  assert.equal(result.status, 1, result.stdout)
+  assert.deepEqual(
+    jsonResult(result).findings.map(({ file, rule }) => [file, rule]),
+    [
+      [file, 'format'],
+      [file, 'eslint/prefer-const'],
+      ['src/(shop)/i/page.tsx', 'format'],
+      ['src/(shop)/i/page.tsx', 'eslint/prefer-const']
+    ]
+  )
+  const fixed = run(directory, ['fix', 'src/(shop)/[id]/*.tsx'])
   assert.equal(fixed.status, 0, fixed.stdout)
   assert.equal(read(directory, file), 'export const value = 1\n')
+  assert.equal(read(directory, 'src/(shop)/i/page.tsx'), source)
 })
 
 test('format write and safe lint fixes modify files', (t) => {
@@ -139,17 +163,17 @@ test('fix preserves side-effect import order and is idempotent', (t) => {
   assert.deepEqual(snapshot(directory), afterFirst)
 })
 
-test('fix sorts named imports by default and can preserve initialization order', (t) => {
+test('fix preserves module initialization order unless import sorting is requested', (t) => {
   const entry =
     "import { configured } from './configure.js'\nimport { ready } from './boot.js'\nconsole.log(configured, ready)\n"
-  for (const sortImports of [undefined, true, false]) {
+  for (const sortImports of [undefined, true]) {
     const cwd = createProject(t, { oxfmt: { format: { sortImports } } })
     write(cwd, 'src/configure.js', 'globalThis.session = { ready: true }\nexport const configured = true\n')
     write(cwd, 'src/boot.js', 'export const ready = globalThis.session.ready\n')
     write(cwd, 'src/start.js', entry)
     const fixed = run(cwd, ['fix', 'src'])
     assert.equal(fixed.status, 0, fixed.stderr || fixed.stdout)
-    if (sortImports === false) {
+    if (!sortImports) {
       assert.equal(read(cwd, 'src/start.js'), entry)
       assert.equal(execFileSync(process.execPath, ['src/start.js'], { cwd, encoding: 'utf8' }).trim(), 'true true')
     } else {
@@ -171,23 +195,53 @@ test('fix leaves generated files untouched even when passed explicitly', (t) => 
   for (const file of generated) assert.equal(read(directory, file), source)
 })
 
-test('agent diagnostics are deterministic and capped', (t) => {
+test('truncated results include distinct rules and share space across files', (t) => {
   const directory = createProject(t)
-  write(directory, 'src/many.ts', Array.from({ length: 100 }, () => 'debugger').join('\n'))
-  const result = run(directory, ['lint', 'src/many.ts', '--format', 'json'])
+  write(directory, 'src/a.ts', 'debugger\n'.repeat(100) + 'const unused = 1\n')
+  write(directory, 'src/b.ts', 'debugger\n'.repeat(100))
+  write(directory, 'src/z.ts', 'debugger\n')
+  const result = run(directory, ['lint', 'src', '--format', 'json', '--max-diagnostics', '6'])
   const output = jsonResult(result)
   assert.equal(result.status, 1)
-  assert.equal(output.findings.length, 50)
-  assert.equal(output.omitted, 50)
-  assert.equal(output.total, 100)
+  assert.equal(output.omitted, 196)
+  assert.equal(output.total, 202)
   assert.match(output.rerun, /--no-diagnostic-limit$/)
-  assert.ok(
-    output.findings.every((finding) => finding.rule === 'eslint/no-debugger'),
-    JSON.stringify(output)
+  assert.deepEqual(
+    output.findings.map(({ file, line }) => [file, line]),
+    [
+      ['src/a.ts', 1],
+      ['src/a.ts', 2],
+      ['src/a.ts', 101],
+      ['src/b.ts', 1],
+      ['src/b.ts', 2],
+      ['src/z.ts', 1]
+    ]
   )
+  const unlimited = jsonResult(run(directory, output.rerun.split(' ').slice(1)))
+  assert.equal(unlimited.findings.length, 202)
+  assert.equal(unlimited.omitted, 0)
+})
 
-  const unlimited = run(directory, ['lint', 'src/many.ts', '--format', 'json', '--no-diagnostic-limit'])
-  assert.equal(jsonResult(unlimited).findings.length, 100)
+test('agent output groups repeated messages without losing distinct names, locations or help', (t) => {
+  const directory = createProject(t)
+  write(directory, 'src/a.ts', "debugger\ndebugger\nconst one = 1\nconst two = 2\nimport { x } from 'lib'\n")
+  const agent = run(directory, ['lint', 'src', '--format', 'agent'])
+  assert.equal(agent.status, 1, agent.stdout)
+  assert.match(agent.stdout, /src\/a\.ts \[eslint\/no-debugger\]\n  1:1, 2:1 /)
+  assert.match(agent.stdout, /3:7 Unused variable 'one'/)
+  assert.match(agent.stdout, /4:7 Unused variable 'two'/)
+  assert.match(agent.stdout, /5:10 Unused import 'x'. Consider removing this import/)
+  assert.equal(agent.stdout.split("Unused variables should start with a '_'").length, 2)
+  const help = 'Consider removing this declaration.'
+  assert.equal(agent.stdout.split(help).length, 2)
+
+  const json = jsonResult(run(directory, ['lint', 'src', '--format', 'json']))
+  assert.equal(json.findings.length, 5)
+  assert.ok(json.findings.slice(2, 4).every((f) => f.message.includes(help) && !('help' in f)))
+  assert.match(json.findings[4].message, /Identifier 'x' is imported but never used/)
+  const human = run(directory, ['lint', 'src', '--format', 'human'])
+  assert.match(human.stdout, /src\/a\.ts:2:1 \[eslint\/no-debugger\]/)
+  assert.equal(human.stdout.split(help).length, 3)
 })
 
 test('parse failures are findings and usage failures exit 2', (t) => {
@@ -258,10 +312,11 @@ test('doctor and check locate invalid configs without dumping runtime stacks', (
     'oxfmt.config.ts',
     "console.log('Loading Oxfmt')\nawait import('./missing-config.mjs')\nexport default {}\n"
   )
-  for (const args of [['doctor'], ['check', 'src']]) {
+  for (const args of [['doctor'], ['check', 'src', '--max-diagnostics', '1']]) {
     const result = run(directory, [...args, '--format', 'json'])
     assert.equal(result.status, args[0] === 'doctor' ? 1 : 2, result.stdout)
     const { findings } = jsonResult(result)
+    assert.ok(findings.every((finding) => !('blocking' in finding)))
     const messages = Object.fromEntries(findings.map(({ file, message }) => [file, message]))
     assert.match(messages['oxlint.config.ts'], /no-such-rule/)
     assert.match(messages['oxfmt.config.ts'], /missing-config/)
@@ -345,18 +400,19 @@ test('Promise executors cannot silently discard returned values', (t) => {
 
 test('GitHub annotations are automatic, escaped, and explicitly overridable', (t) => {
   const directory = createProject(t)
-  write(directory, 'src/comma,name.ts', 'debugger\n')
+  write(directory, 'src/comma,name.ts', 'debugger\ndebugger\n')
 
   const automatic = run(directory, ['lint', 'src/comma,name.ts'], { env: { GITHUB_ACTIONS: 'true' } })
   assert.equal(automatic.status, 1)
   assert.match(automatic.stdout, /^::error file=src\/comma%2Cname\.ts,/)
+  assert.match(automatic.stdout, /::error file=src\/comma%2Cname\.ts,line=2,.*Remove the debugger statement/)
 
   const explicit = run(directory, ['lint', 'src/comma,name.ts', '--format', 'agent'], {
     env: { GITHUB_ACTIONS: 'true' }
   })
   assert.equal(explicit.status, 1)
   assert.doesNotMatch(explicit.stdout, /^::error /)
-  assert.match(explicit.stdout, /^src\/comma,name\.ts:1:1 /)
+  assert.match(explicit.stdout, /^src\/comma,name\.ts \[eslint\/no-debugger\]\n  1:1, 2:1 /)
 })
 
 test('consumer-installed tools cannot override the package engines', (t) => {

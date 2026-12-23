@@ -15,6 +15,7 @@ function typecheckFailure(cwd: string, rule: string, message: string, file = 'pa
     exitCode: 2,
     findings: [
       {
+        blocking: true,
         column: 1,
         file: join(cwd, file),
         line: 1,
@@ -44,6 +45,7 @@ function parseOutput(result: RunResult, cwd: string, config = 'tsconfig.json'): 
 
     const file = match[1] ?? config
     current = {
+      ...(!match[1] || /(?:^|[/\\])(?:ts|js)config(?:\.[^/\\]+)?\.json$/i.test(file) ? { blocking: true } : {}),
       column: Number(match[3] ?? 1),
       file: isAbsolute(file) ? file : join(cwd, file),
       line: Number(match[2] ?? 1),

@@ -59,6 +59,19 @@ test('fix --changed treats a leading ! as part of the filename, never a formatte
   assert.equal(read(directory, '!urgent.ts'), 'export const value = 1\n')
 })
 
+test('fix --changed does not descend into an untracked repository', (t) => {
+  const directory = createProject(t)
+  initializeRepository(directory)
+  const source = 'export let value=1;\n'
+  write(directory, 'embedded/index.ts', source)
+  initializeRepository(join(directory, 'embedded'))
+
+  const result = run(directory, ['fix', '--changed', '--format', 'json'])
+  assert.equal(result.status, 0, result.stdout)
+  assert.ok(jsonResult(result).notes.includes('no changed files'))
+  assert.equal(read(directory, 'embedded/index.ts'), source)
+})
+
 test('changed mode includes staged and untracked files', (t) => {
   const directory = createProject(t)
   write(directory, 'src/tracked.ts', 'export const tracked = true\n')
@@ -175,6 +188,41 @@ function linkTypeScript(directory) {
   mkdirSync(join(directory, 'node_modules'))
   symlinkSync(join(root, 'node_modules/typescript'), join(directory, 'node_modules/typescript'), 'junction')
 }
+
+test('a flood of lint findings cannot hide a setup failure or the first compiler error', (t) => {
+  const directory = createProject(t)
+  write(directory, 'alpha.ts', 'debugger\n'.repeat(60))
+  write(directory, 'z.ts', "export const x: number = 'oops'\n")
+  const args = ['check', 'alpha.ts', 'z.ts', '--typecheck']
+  const missing = run(directory, [...args, '--format', 'agent', '--max-diagnostics', '1'])
+  assert.equal(missing.status, 2, missing.stdout)
+  assert.match(missing.stdout, /typescript\/config-missing/)
+  assert.match(missing.stdout, /60 more \(60 oxlint\).*--no-diagnostic-limit/)
+
+  linkTypeScript(directory)
+  write(directory, 'tsconfig.json', '{"include":["z.ts"]}\n')
+  const result = run(directory, [...args, '--format', 'json'])
+  assert.equal(result.status, 1, result.stdout)
+  const { findings, omitted, total } = jsonResult(result)
+  assert.equal(total, 61)
+  assert.equal(omitted, 11)
+  assert.equal(findings.length, 50)
+  assert.ok(findings.some(({ file, rule }) => file === 'z.ts' && rule === 'TS2322'))
+})
+
+test('compiler option failures stay visible even when a source error sorts first', (t) => {
+  const directory = createProject(t)
+  linkTypeScript(directory)
+  write(directory, 'a.ts', 'export const flag: boolean = 1\n')
+  write(directory, 'tsconfig.json', '{"compilerOptions":{"badOption":true,"unknownOption":true},"include":["a.ts"]}\n')
+  const result = run(directory, ['check', 'a.ts', '--typecheck', '--format', 'json', '--max-diagnostics', '1'])
+  const { findings, omitted } = jsonResult(result)
+  assert.equal(omitted, 1)
+  assert.deepEqual(
+    findings.map(({ rule }) => rule),
+    ['TS5023', 'TS5023']
+  )
+})
 
 test('direct checking catches errors with inherited noCheck and TypeScript 7.1 import attributes', (t) => {
   const directory = createProject(t)

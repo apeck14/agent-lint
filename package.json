@@ -56,6 +56,7 @@
     "package:check": "pnpm run test:package && publint --strict && attw --pack . --profile esm-only --no-emoji --no-color && npm pack --dry-run"
   },
   "dependencies": {
+    "globster": "1.0.2",
     "knip": "6.57.0",
     "oxfmt": "0.84.0",
     "oxlint": "1.99.0"

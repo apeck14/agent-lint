@@ -83,6 +83,7 @@ function executionFailure(tool: Finding['tool'], cwd: string, result: RunResult)
     exitCode: 2,
     findings: [
       {
+        blocking: true,
         column: 1,
         file: absolute(cwd, config?.file),
         line: 1,
@@ -120,7 +121,8 @@ export function parseOxlint(result: RunResult, cwd: string): CommandResult {
       column: span?.column ?? 1,
       file: absolute(cwd, diagnostic.filename),
       line: span?.line ?? 1,
-      message: help && !message.includes(help) ? `${message} ${help}` : message,
+      message,
+      ...(help && !message.includes(help) ? { help } : {}),
       rule: oxlintRule(diagnostic.code, diagnostic.message),
       severity: diagnostic.severity === 'warning' ? 'warning' : 'error',
       tool: 'oxlint'

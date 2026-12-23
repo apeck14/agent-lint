@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import type { CommandResult, Finding, SharedOptions } from './cli-types.js'
@@ -14,7 +14,6 @@ import { runNodePackageBin } from './process.js'
 import { mergeResults, parseKnip, parseOxfmt, parseOxlint } from './tool-results.js'
 import { runTypecheck } from './typecheck.js'
 
-const GLOB_SYNTAX = /[*?]|\[[^\]]+\]|\{[^}]+\}|^!|[!+@]\(/
 const SHARED_FLAGS = new Set(['format', 'max-diagnostics', 'no-diagnostic-limit', 'help'])
 const COMMAND_FLAGS: Record<string, Set<string>> = {
   check: new Set(['changed', 'since', 'typecheck']),
@@ -37,9 +36,11 @@ Usage:
   agent-lint init [--dry-run]
   agent-lint doctor
 
+Paths: files, directories, or positive file globs (e.g. "src/**/*.ts"). No ! exclusions.
+
 Output:
   --format agent|human|json
-  --max-diagnostics <number>       Default: 50
+  --max-diagnostics <number>       Default: 50. Setup failures are always shown.
   --no-diagnostic-limit
 `
 
@@ -123,6 +124,38 @@ function parseCli(argv: string[]): CliOptions | 'help' | 'version' {
   }
 }
 
+// Oxlint accepts paths while Oxfmt also expands globs. Resolve the entire selection before either can write.
+async function explicitPaths(inputs: string[], cwd: string): Promise<string[]> {
+  if (!inputs.length) return ['.']
+  const paths = new Set<string>()
+  const patterns: string[] = []
+  for (const input of inputs) {
+    if (existsSync(input)) {
+      paths.add(input)
+      continue
+    }
+    if (input.startsWith('!')) {
+      throw new Error('Exclusions are unsupported. Pass only the paths to include or configure ignores.')
+    }
+    if (!/[*?]|\{[^}]*,[^}]*\}/.test(input)) throw new Error(`Path not found: ${JSON.stringify(input)}`)
+    patterns.push(input)
+  }
+  if (!patterns.length) return [...paths]
+
+  // Explicit files bypass the tools' Git ignores, so apply them during expansion.
+  const { createGitignore, GlobWalker } = await import('globster')
+  const walker = new GlobWalker()
+  const gitignore = createGitignore(cwd, { exclude: (_, name) => name === 'node_modules' || name === '.git' })
+  for (const input of patterns) {
+    // Keep framework route segments such as (shop)/[id] literal.
+    const pattern = input.replaceAll(sep, '/').replace(/[()[\]]/g, '\\$&')
+    const matches = await walker.glob([pattern], { cwd, gitignore, followSymbolicLinks: false })
+    if (!matches.size) throw new Error(`No files matched: ${JSON.stringify(input)}`)
+    for (const file of matches) paths.add(file)
+  }
+  return [...paths].sort()
+}
+
 async function selectedPaths(options: CliOptions, cwd: string): Promise<{ notes: string[]; paths: string[] }> {
   if (options.changed || options.since) {
     const paths = await changedFiles(cwd, options.since)
@@ -133,9 +166,7 @@ async function selectedPaths(options: CliOptions, cwd: string): Promise<{ notes:
     }
     return { notes, paths }
   }
-  const missing = options.paths.find((path) => !existsSync(path) && !GLOB_SYNTAX.test(path))
-  if (missing !== undefined) throw new Error(`Path not found: ${JSON.stringify(missing)}`)
-  return { notes: [], paths: options.paths.length > 0 ? options.paths : ['.'] }
+  return { notes: [], paths: await explicitPaths(options.paths, cwd) }
 }
 
 async function lint(cwd: string, paths: string[], fix: boolean): Promise<CommandResult> {
@@ -147,7 +178,7 @@ async function lint(cwd: string, paths: string[], fix: boolean): Promise<Command
 async function format(cwd: string, paths: string[], write: boolean): Promise<CommandResult> {
   if (paths.length === 0) return { exitCode: 0, findings: [] }
   // Oxfmt treats a leading ! as an exclusion even after -- and can then format the entire project.
-  const inputs = paths.map((path) => (path.startsWith('!') && existsSync(path) ? './' + path : path))
+  const inputs = paths.map((path) => (path.startsWith('!') ? './' + path : path))
   const args = [write ? '--write' : '--list-different', '--no-error-on-unmatched-pattern', '--', ...inputs]
   return parseOxfmt(await runNodePackageBin('oxfmt', args, cwd), cwd, write)
 }

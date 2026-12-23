@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { runProcess } from './process.js'
@@ -43,7 +43,10 @@ export async function changedFiles(cwd: string, since?: string): Promise<string[
     gitNames(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', '.'])
   ])
 
-  return [...new Set([...branchFiles, ...unstagedFiles, ...stagedFiles, ...untrackedFiles])]
-    .filter((path) => existsSync(resolve(cwd, path)))
-    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  return (
+    [...new Set([...branchFiles, ...unstagedFiles, ...stagedFiles, ...untrackedFiles])]
+      // Git can list a submodule or an embedded repository as one changed path.
+      .filter((path) => lstatSync(resolve(cwd, path), { throwIfNoEntry: false })?.isFile())
+      .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  )
 }

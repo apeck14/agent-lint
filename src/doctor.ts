@@ -36,6 +36,7 @@ const EXPECTED_SCRIPTS: Record<string, RegExp> = {
 
 function finding(cwd: string, rule: string, message: string, file = 'package.json'): Finding {
   return {
+    ...(rule.startsWith('config-') || rule === 'binary' ? { blocking: true } : {}),
     column: 1,
     file: join(cwd, file),
     line: 1,

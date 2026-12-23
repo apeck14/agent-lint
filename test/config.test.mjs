@@ -94,7 +94,7 @@ test('Oxfmt preserves the house style while final options win', () => {
   assert.equal(config.printWidth, 100)
   assert.equal(config.semi, true)
   assert.equal(config.singleQuote, true)
-  assert.deepEqual(config.sortImports, { sortSideEffects: false })
+  assert.equal(config.sortImports, false)
   assert.deepEqual(config.sortPackageJson, { sortScripts: false })
   assert.equal(config.ignorePatterns.at(-1), 'custom/**')
   assert.deepEqual(config.overrides, [override])

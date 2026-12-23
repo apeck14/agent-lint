@@ -23,12 +23,14 @@ and test runner settings for tools declared only in child packages.
 
 ## Keep fixes scoped
 
-`npm run fix -- --changed` or `pnpm run fix --changed` selects staged, unstaged, and untracked files.
-If you have unrelated edits, replace `--changed` with explicit paths. Fixes can affect **whole files**,
-including unchanged lines.
+`npm run fix -- --changed` or `pnpm run fix --changed` fixes **whole files**, including staged, unstaged,
+and untracked edits. An empty Git selection does nothing.
 
-The preset preserves bare side-effect import order but can reorder named imports. If startup depends on their
-order, set `format: { sortImports: false }` in `createOxfmtConfig` before running `fix`.
+To avoid unrelated edits, pass paths or quoted file globs such as `agent-lint fix "src/**/*.{ts,tsx}"`.
+Route segments like `[id]` are literal. Missing paths, unmatched globs and `!` exclusions fail before writes.
+
+Even named imports can depend on initialization order. To opt back into sorting, use
+`createOxfmtConfig({ format: { sortImports: { sortSideEffects: false } } })`.
 Svelte formatting is opt-in via `format: { svelte: true }`.
 
 ## TypeScript
@@ -47,5 +49,7 @@ For [type-aware lint rules](https://oxc.rs/docs/guide/usage/linter/type-aware) s
 Run the full `check` script in CI. `--changed` skips commits. For a targeted check, use
 `agent-lint check --since <ref>` with enough Git history to find the merge base. This includes local edits.
 
-Exit code `1` means findings and `2` means a usage or execution error. JSON output defaults to 50 findings.
-Use `--format json --no-diagnostic-limit` when collecting the complete report.
+Exit code `1` means findings and `2` means a usage or execution error. The default preview spreads 50 findings
+across files and rules, reserving space for compiler errors. Setup failures stay visible even if they exceed
+`--max-diagnostics`. Agent text groups repeated findings. Use `--format json --no-diagnostic-limit` for every
+location with its full message.

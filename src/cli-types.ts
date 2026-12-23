@@ -1,8 +1,10 @@
 export type OutputFormat = 'agent' | 'human' | 'json'
 
 export interface Finding {
+  blocking?: true
   column: number
   file: string
+  help?: string
   line: number
   message: string
   rule: string

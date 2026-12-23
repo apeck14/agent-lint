@@ -54,7 +54,7 @@ try {
   pnpm(['install', '--prefer-offline', '--ignore-scripts'], consumer)
 
   const manifest = JSON.parse(read(installedRoot, 'package.json'))
-  assert.deepEqual(Object.keys(manifest.dependencies).sort(), ['knip', 'oxfmt', 'oxlint'])
+  assert.deepEqual(Object.keys(manifest.dependencies).sort(), ['globster', 'knip', 'oxfmt', 'oxlint'])
   for (const lifecycle of ['install', 'postinstall', 'preinstall', 'prepare']) {
     assert.equal(manifest.scripts?.[lifecycle], undefined)
   }
@@ -86,7 +86,7 @@ try {
   assert.match(again.stdout, /no changes/)
 
   write(consumer, 'src/App.tsx', 'debugger\nexport let ready=true;\n')
-  const bad = agentLint('check', '--format', 'json')
+  const bad = agentLint('check', 'src/**/*.{ts,tsx}', '--format', 'json')
   assert.equal(bad.status, 1, bad.stdout)
   assert.ok(
     jsonResult(bad).findings.some((issue) => issue.rule === 'eslint/no-debugger' && issue.file === 'src/App.tsx')
