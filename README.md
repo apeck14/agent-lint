@@ -30,7 +30,6 @@ It requests an exact dev dependency only when absent. **Upgrade existing install
 
 ## Keep fixes scoped
 
-Oxfmt expects LF by default. Check your Git checkout policy before a repository-wide fix.
 `init` leaves Git settings and agent instructions alone. For agents, consider this short workflow.
 
 > Check edited files together with `agent-lint check <paths>`. Only run `agent-lint fix <paths>` where needed,
@@ -43,6 +42,11 @@ Strict equality is required except against literal `null`. Use `value != null` t
 `fix --changed` rewrites **whole files** with staged, unstaged or untracked edits. For a narrower selection,
 pass paths or quoted globs such as `"src/**/*.{ts,tsx}"`. Route segments like `[id]` are literal.
 Missing paths, unmatched globs and `!` exclusions fail before writes.
+
+Formatting preserves `package.json` key order. To restore sorting while keeping script order, set
+`format: { sortPackageJson: { sortScripts: false } }` in `createOxfmtConfig`.
+Oxfmt follows `.editorconfig` line endings and otherwise uses LF. For CRLF, set `end_of_line = crlf`
+in `.editorconfig` or override it with `format: { endOfLine: 'crlf' }`.
 
 Even named imports can depend on initialization order. To opt back into sorting, use
 `createOxfmtConfig({ format: { sortImports: { sortSideEffects: false } } })`.

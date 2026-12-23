@@ -5,7 +5,6 @@ import type { OxfmtPresetOptions } from './types.js'
 
 export function createOxfmtConfig(options: OxfmtPresetOptions = {}): Oxfmtrc {
   return {
-    endOfLine: 'lf',
     ignorePatterns: [
       ...COMMON_IGNORE_PATTERNS,
       ...FORMAT_ONLY_IGNORE_PATTERNS,
@@ -19,7 +18,7 @@ export function createOxfmtConfig(options: OxfmtPresetOptions = {}): Oxfmtrc {
     singleQuote: true,
     // Even named imports can depend on module initialization order.
     sortImports: false,
-    sortPackageJson: { sortScripts: false },
+    sortPackageJson: false,
     sortTailwindcss: options.tailwind ?? false,
     tabWidth: 2,
     trailingComma: 'none',

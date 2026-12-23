@@ -78,6 +78,27 @@ test('format write and safe lint fixes modify files', (t) => {
   assert.equal(read(directory, 'src/fix.ts'), 'export const value = 1\n')
 })
 
+test('fix formats package.json in place and respects project line endings by file type', (t) => {
+  const directory = createProject(t)
+  const manifest = {
+    private: true,
+    name: 'fixture',
+    type: 'module',
+    scripts: { test: 'node --test', build: 'tsc' },
+    dependencies: { zod: '4', chalk: '5' }
+  }
+  write(directory, '.editorconfig', 'root = true\n[*]\nend_of_line = crlf\n[*.ts]\nend_of_line = lf\n')
+  write(directory, 'package.json', JSON.stringify(manifest))
+  write(directory, 'src/app.ts', 'export const ready=true;\r\n')
+  const files = ['package.json', 'src/app.ts']
+  const fixed = run(directory, ['fix', ...files])
+  assert.equal(fixed.status, 0, fixed.stderr || fixed.stdout)
+  assert.equal(read(directory, 'package.json'), JSON.stringify(manifest, null, 2).replaceAll('\n', '\r\n') + '\r\n')
+  assert.equal(read(directory, 'src/app.ts'), 'export const ready = true\n')
+  const check = run(directory, ['check', ...files])
+  assert.equal(check.status, 0, check.stderr || check.stdout)
+})
+
 test('Svelte formatting stays opt-in and native formatting is idempotent', (t) => {
   const file = 'src/App.svelte'
   const source = '<script lang="ts">const answer:number=42;</script><p>{answer}</p>\n'

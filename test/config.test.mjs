@@ -81,7 +81,7 @@ test('type-aware linting is opt-in and leaves project typechecking separate', ()
 test('Oxfmt preserves the house style while final options win', () => {
   const override = { files: ['legacy/**'], printWidth: 80 }
   const config = createOxfmtConfig({
-    format: { printWidth: 100, semi: true },
+    format: { endOfLine: 'crlf', printWidth: 100, semi: true, sortPackageJson: { sortScripts: false } },
     ignores: ['custom/**'],
     overrides: [override],
     tailwind: { functions: ['cx'], stylesheet: 'src/styles.css' }
@@ -90,6 +90,7 @@ test('Oxfmt preserves the house style while final options win', () => {
   assert.equal(config.semi, true)
   assert.equal(config.singleQuote, true)
   assert.equal(config.sortImports, false)
+  assert.equal(config.endOfLine, 'crlf')
   assert.deepEqual(config.sortPackageJson, { sortScripts: false })
   assert.equal(config.ignorePatterns.at(-1), 'custom/**')
   assert.deepEqual(config.overrides, [override])

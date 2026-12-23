@@ -11,7 +11,6 @@ import {
   assertInitBoundary,
   detectPackageManager,
   migrationAdvice,
-  type PackageJson,
   packageManagerAddArgs,
   projectDependencies,
   readPackageJson
@@ -128,7 +127,7 @@ function setManagedFile(
     return
   }
 
-  if (current !== content)
+  if (current.replace(/\r\n?/g, '\n') !== content)
     notes.push(`preserved customized ${name}; update factory options manually if detection changed`)
 }
 
@@ -156,24 +155,6 @@ function planScript(
 
   notes.push(`preserved conflicting ${name} and ${fallback}; add ${value} manually`)
   return undefined
-}
-
-function updatedManifest(original: string, manifest: PackageJson, updates: Record<string, string>): string {
-  const scripts = { ...manifest.scripts, ...updates }
-  if (manifest.scripts) {
-    manifest.scripts = scripts
-  } else {
-    // Keep new scripts before dependencies without sorting the consumer's existing keys.
-    const fields = Object.entries(manifest)
-    const index = fields.findIndex(
-      ([key]) => key === 'dependencies' || key.endsWith('Dependencies') || key === 'packageManager'
-    )
-    fields.splice(index === -1 ? fields.length : index, 0, ['scripts', scripts])
-    manifest = Object.fromEntries(fields)
-  }
-  const indent = /\n([ \t]+)"/.exec(original)?.[1]
-  const newline = original.includes('\r\n') ? '\r\n' : '\n'
-  return JSON.stringify(manifest, null, indent).replaceAll('\n', newline) + (original.endsWith('\n') ? newline : '')
 }
 
 export async function initialize(cwd: string, dryRun: boolean): Promise<CommandResult> {
@@ -240,8 +221,9 @@ export async function initialize(cwd: string, dryRun: boolean): Promise<CommandR
       const path = join(cwd, change.file)
       if (existsSync(path)) accessSync(path, constants.W_OK)
     }
-    if (!updateManifest && !changes.length) notes.push('no changes')
-    if (dryRun) return { exitCode: 0, findings: [], notes }
+    const noChanges = !updateManifest && !changes.length
+    if (noChanges) notes.push('no changes')
+    if (dryRun || noChanges) return { exitCode: 0, findings: [], notes }
 
     if (install) {
       const result = await runProcess(manager, args, cwd)
@@ -262,26 +244,28 @@ export async function initialize(cwd: string, dryRun: boolean): Promise<CommandR
       if (version !== PACKAGE_VERSION)
         throw new Error(`${manager} did not install ${PACKAGE_NAME}@${PACKAGE_VERSION} as an exact dev dependency.`)
     }
+    const original = readFileSync(join(cwd, file), 'utf8')
+    const newline = original.match(/\r\n?|\n/)?.[0] ?? '\n'
     if (updateScripts) {
-      const original = readFileSync(join(cwd, file), 'utf8')
-      changes.unshift({ file, content: updatedManifest(original, packageJson, scriptUpdates) })
+      packageJson.scripts = { ...packageJson.scripts, ...scriptUpdates }
+      const indent = /[\r\n]([ \t]+)"/.exec(original)?.[1]
+      const content = JSON.stringify(packageJson, null, indent) + (original.endsWith(newline) ? '\n' : '')
+      changes.unshift({ file, content })
     }
     for (const change of changes) {
       file = change.file
       const path = join(cwd, file)
       if ('from' in change) renameSync(join(cwd, change.from), path)
-      else writeFileSync(path, change.content, 'utf8')
+      else writeFileSync(path, change.content.replaceAll('\n', newline), 'utf8')
       completed.push(file)
     }
-    if (completed.length) {
-      const runner = manager === 'npm' ? 'npx --no-install' : manager === 'bun' ? 'bunx' : `${manager} exec`
-      notes.push(
-        'To verify setup in a trusted project, run',
-        `  ${runner} agent-lint doctor`,
-        `  ${checkScript ? `${manager} run ${checkScript}` : `${runner} ${check}`}`,
-        'Review existing findings before applying broad fixes.'
-      )
-    }
+    const runner = manager === 'npm' ? 'npx --no-install' : manager === 'bun' ? 'bunx' : `${manager} exec`
+    notes.push(
+      'To verify setup in a trusted project, run',
+      `  ${runner} agent-lint doctor`,
+      `  ${checkScript ? `${manager} run ${checkScript}` : `${runner} ${check}`}`,
+      'Review existing findings before applying broad fixes.'
+    )
     return { exitCode: 0, findings: [], notes }
   } catch (error) {
     const path = (error as NodeJS.ErrnoException).path
