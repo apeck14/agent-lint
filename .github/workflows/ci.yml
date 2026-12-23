@@ -1,13 +1,16 @@
 name: CI
 
 on:
-  workflow_call:
   pull_request:
   push:
     branches: [main]
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -16,12 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        node: [22.18.0, 24, 26]
-        include:
-          - os: macos-latest
-            node: 24
+        node: [24]
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &verify-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -34,6 +34,20 @@ jobs:
       - run: pnpm verify
       - if: runner.os == 'macOS'
         run: pnpm test:package
+
+  compatibility:
+    if: github.event_name == 'push'
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22.18.0, 26]
+        include:
+          - os: macos-latest
+            node: 24
+    runs-on: ${{ matrix.os }}
+    steps: *verify-steps
 
   package:
     timeout-minutes: 15

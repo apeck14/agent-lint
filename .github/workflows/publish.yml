@@ -4,26 +4,30 @@ on:
   release:
     types: [published]
 
-permissions:
-  contents: read
-
 concurrency:
   group: npm-publish
   cancel-in-progress: false
 
 jobs:
-  verify:
-    if: ${{ !github.event.release.prerelease }}
-    uses: ./.github/workflows/ci.yml
-
   publish:
-    needs: verify
+    if: ${{ !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       id-token: write
     steps:
+      - name: Require successful main CI for the release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" \
+            --jq '.workflow_runs[0] | .status == "completed" and .conclusion == "success"')
+          if [[ "$passed" != true ]]; then
+            echo "::error::Wait for main CI to pass on $GITHUB_SHA, then rerun this job."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -48,5 +52,6 @@ jobs:
           NODE
           git merge-base --is-ancestor HEAD origin/main
       - run: pnpm install --frozen-lockfile
+      - run: pnpm audit:prod
       - run: pnpm build
       - run: npm publish --access public --provenance --ignore-scripts
