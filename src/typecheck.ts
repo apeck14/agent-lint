@@ -120,14 +120,14 @@ function recursiveTypecheck(
 export async function prepareTypecheck(
   cwd: string,
   packageJson: PackageJson,
-  doctorNotes?: string[]
+  doctor?: { manager: PackageManager; notes: string[] }
 ): Promise<CommandResult | { manager: PackageManager } | (Compiler & { config: string })> {
   const { scripts } = packageJson
   const config = ['tsconfig.json', 'jsconfig.json'].find((name) => existsSync(join(cwd, name)))
   let manager: PackageManager | undefined
   if (scripts?.typecheck) {
-    manager = detectPackageManager(cwd, packageJson)
-    if ((!doctorNotes && process.env.AGENT_LINT_TYPECHECK_CWD === cwd) || recursiveTypecheck(scripts, manager)) {
+    manager = doctor?.manager ?? detectPackageManager(cwd, packageJson)
+    if ((!doctor && process.env.AGENT_LINT_TYPECHECK_CWD === cwd) || recursiveTypecheck(scripts, manager)) {
       return typecheckFailure(
         cwd,
         'typescript/recursive-script',
@@ -160,7 +160,7 @@ export async function prepareTypecheck(
   }
 
   // Resolve JSONC and inherited options with the project's compiler, off the normal check path.
-  if (doctorNotes || readFileSync(join(cwd, config), 'utf8').includes('references')) {
+  if (doctor || readFileSync(join(cwd, config), 'utf8').includes('references')) {
     const result = await runProcess(
       process.execPath,
       [compiler.binary, '--showConfig', '--pretty', 'false', '-p', config],
@@ -172,8 +172,8 @@ export async function prepareTypecheck(
       files?: string[]
       compilerOptions?: { noCheck?: boolean }
     }
-    if (doctorNotes && manager && compilerOptions?.noCheck && !scripts?.typecheck?.includes('--noCheck')) {
-      doctorNotes.push(
+    if (doctor && manager && compilerOptions?.noCheck && !scripts?.typecheck?.includes('--noCheck')) {
+      doctor.notes.push(
         `advice: ${manager} run typecheck skips type errors because noCheck is enabled. Append --noCheck false to the script or use agent-lint check --typecheck.`
       )
     }

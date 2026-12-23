@@ -1,6 +1,6 @@
 import { isAbsolute, relative } from 'node:path'
 
-import type { CommandResult, Finding, OutputFormat, SharedOptions } from './cli-types.js'
+import type { CommandResult, Finding, SharedOptions } from './cli-types.js'
 
 function normalizedFile(cwd: string, file: string): string {
   const path = isAbsolute(file) ? relative(cwd, file) || file : file
@@ -144,19 +144,17 @@ function omittedSummary(all: Finding[], shown: Finding[]): string {
   return [...counts].map(([tool, count]) => `${count} ${tool}`).join(', ')
 }
 
+function githubData(value: string): string {
+  return value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')
+}
+
 function githubProperty(value: string): string {
-  return value
-    .replaceAll('%', '%25')
-    .replaceAll('\r', '%0D')
-    .replaceAll('\n', '%0A')
-    .replaceAll(':', '%3A')
-    .replaceAll(',', '%2C')
+  return githubData(value).replaceAll(':', '%3A').replaceAll(',', '%2C')
 }
 
 function githubLine(finding: Finding): string {
-  const command = finding.severity === 'warning' ? 'warning' : 'error'
-  const escaped = fullMessage(finding).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')
-  return `::${command} file=${githubProperty(finding.file)},line=${finding.line},col=${finding.column},title=${githubProperty(finding.rule)}::${escaped}`
+  const { severity, file, line, column, rule } = finding
+  return `::${severity} file=${githubProperty(file)},line=${line},col=${column},title=${githubProperty(rule)}::${githubData(fullMessage(finding))}`
 }
 
 function rerunCommand(): string {
@@ -167,21 +165,14 @@ function rerunCommand(): string {
   return `agent-lint ${rendered.join(' ')}`
 }
 
-export function writeResult(
-  command: string,
-  result: CommandResult,
-  options: SharedOptions,
-  cwd: string,
-  githubActions = process.env.GITHUB_ACTIONS === 'true'
-): void {
+export function writeResult(command: string, result: CommandResult, options: SharedOptions, cwd: string): void {
   const normalized = result.findings
     .map((finding) => ({
       ...finding,
       file: normalizedFile(cwd, finding.file)
     }))
     .sort(compareFindings)
-  const limit = options.noDiagnosticLimit ? normalized.length : options.maxDiagnostics
-  const shown = selectFindings(normalized, limit)
+  const shown = selectFindings(normalized, options.maxDiagnostics)
   const omitted = normalized.length - shown.length
 
   if (options.format === 'json') {
@@ -199,7 +190,7 @@ export function writeResult(
     return
   }
 
-  const annotations = githubActions && !options.formatExplicit
+  const annotations = process.env.GITHUB_ACTIONS === 'true' && options.format === undefined
   if (annotations) {
     for (const finding of shown) process.stdout.write(`${githubLine(finding)}\n`)
   } else if (options.format === 'human') {
@@ -225,10 +216,4 @@ export function writeResult(
   if (shown.length === 0 && (result.notes?.length ?? 0) === 0) {
     process.stdout.write(`${command}: clean\n`)
   }
-}
-
-export function outputFormat(value: string | undefined): OutputFormat {
-  if (value === undefined) return 'agent'
-  if (value === 'agent' || value === 'human' || value === 'json') return value
-  throw new Error(`Invalid output format: ${value}. Expected agent, human, or json.`)
 }

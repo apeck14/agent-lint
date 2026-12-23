@@ -76,12 +76,23 @@ test('fix --changed does not descend into an untracked repository', (t) => {
   assert.equal(read(directory, 'embedded/index.ts'), source)
 })
 
-test('changed mode includes staged and untracked files', (t) => {
+function checkedFiles(directory, ...flags) {
+  const result = run(directory, ['check', ...flags, '--format', 'json'])
+  assert.equal(result.status, 1, result.stdout)
+  return jsonResult(result)
+    .findings.filter((finding) => finding.rule === 'eslint/no-debugger')
+    .map((finding) => finding.file)
+}
+
+test('only --since adds committed files to staged, unstaged, renamed and untracked edits', (t) => {
   const directory = createProject(t)
   write(directory, 'src/tracked.ts', 'export const tracked = true\n')
   write(directory, 'src/unstaged.ts', 'export const unstaged = true\n')
   write(directory, 'src/rename-me.ts', 'export const renamed = true\n')
+  write(directory, 'src/committed.ts', 'export const committed = true\n')
   initializeRepository(directory)
+  write(directory, 'src/committed.ts', 'debugger\n')
+  git(directory, ['commit', '-am', 'branch change'])
 
   write(directory, 'src/tracked.ts', 'debugger\n')
   git(directory, ['add', 'src/tracked.ts'])
@@ -89,12 +100,10 @@ test('changed mode includes staged and untracked files', (t) => {
   git(directory, ['mv', 'src/rename-me.ts', 'src/space name.ts'])
   write(directory, 'src/space name.ts', 'debugger\n')
   write(directory, 'src/naïve.ts', 'debugger\n')
-  const result = run(directory, ['check', '--changed', '--format', 'json'])
-  const files = jsonResult(result)
-    .findings.filter((finding) => finding.rule === 'eslint/no-debugger')
-    .map((finding) => finding.file)
-  assert.equal(result.status, 1)
-  assert.deepEqual(new Set(files), new Set(['src/naïve.ts', 'src/space name.ts', 'src/tracked.ts', 'src/unstaged.ts']))
+
+  const edits = ['src/naïve.ts', 'src/space name.ts', 'src/tracked.ts', 'src/unstaged.ts']
+  assert.deepEqual(checkedFiles(directory, '--changed'), edits)
+  assert.deepEqual(checkedFiles(directory, '--since', 'HEAD~1'), ['src/committed.ts', ...edits])
 })
 
 test('changed mode fails outside Git and invalid refs fail clearly', (t) => {
@@ -131,24 +140,6 @@ test('CI explains why --changed skips commits even with local artifacts', (t) =>
   assert.match(jsonResult(withArtifact).notes.join('\n'), /--since <ref>/)
 })
 
-test('since mode unions branch commits with working-tree changes', (t) => {
-  const directory = createProject(t)
-  write(directory, 'src/committed.ts', 'export const committed = true\n')
-  initializeRepository(directory)
-  git(directory, ['tag', 'base'])
-  write(directory, 'src/committed.ts', 'debugger\n')
-  git(directory, ['add', 'src/committed.ts'])
-  git(directory, ['commit', '-m', 'branch change'])
-  write(directory, 'src/current.ts', 'debugger\n')
-
-  const result = run(directory, ['check', '--since', 'base', '--format', 'json'])
-  const files = jsonResult(result)
-    .findings.filter((finding) => finding.rule === 'eslint/no-debugger')
-    .map((finding) => finding.file)
-  assert.equal(result.status, 1)
-  assert.deepEqual(new Set(files), new Set(['src/committed.ts', 'src/current.ts']))
-})
-
 test('Git selection from a nested package includes every change and excludes siblings', (t) => {
   const directory = createProject(t)
   const nested = join(directory, 'packages', 'app')
@@ -168,22 +159,9 @@ test('Git selection from a nested package includes every change and excludes sib
   write(directory, 'packages/other/index.ts', 'debugger\n')
   write(directory, 'packages/other/untracked.ts', 'debugger\n')
 
-  for (const [flags, expected] of [
-    [['--changed'], ['staged.ts', 'unstaged.ts', 'untracked.ts']],
-    [
-      ['--since', 'base'],
-      ['committed.ts', 'staged.ts', 'unstaged.ts', 'untracked.ts']
-    ]
-  ]) {
-    const result = run(nested, ['check', ...flags, '--format', 'json'])
-    assert.equal(result.status, 1, result.stdout)
-    assert.deepEqual(
-      jsonResult(result)
-        .findings.filter((finding) => finding.rule === 'eslint/no-debugger')
-        .map((finding) => finding.file),
-      expected
-    )
-  }
+  const edits = ['staged.ts', 'unstaged.ts', 'untracked.ts']
+  assert.deepEqual(checkedFiles(nested, '--changed'), edits)
+  assert.deepEqual(checkedFiles(nested, '--since', 'base'), ['committed.ts', ...edits])
 })
 
 const typecheckArgs = ['check', 'src', '--typecheck', '--format', 'json']

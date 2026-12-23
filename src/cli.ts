@@ -8,12 +8,13 @@ import type { CommandResult, Finding, SharedOptions } from './cli-types.js'
 import { runDoctor } from './doctor.js'
 import { changedFiles } from './git-files.js'
 import { initialize } from './init.js'
-import { outputFormat, writeResult } from './output.js'
+import { writeResult } from './output.js'
 import { PACKAGE_VERSION } from './package-metadata.js'
 import { runNodePackageBin } from './process.js'
 import { mergeResults, parseKnip, parseOxfmt, parseOxlint } from './tool-results.js'
 import { runTypecheck } from './typecheck.js'
 
+const DEFAULT_DIAGNOSTIC_LIMIT = 50
 const SHARED_FLAGS = new Set(['format', 'max-diagnostics', 'no-diagnostic-limit', 'help'])
 const COMMAND_FLAGS: Record<string, Set<string>> = {
   check: new Set(['changed', 'since', 'typecheck']),
@@ -40,7 +41,7 @@ Paths: files, directories, or positive file globs (e.g. "src/**/*.ts"). No ! exc
 
 Output:
   --format agent|human|json
-  --max-diagnostics <number>       Default: 50. Setup failures are always shown.
+  --max-diagnostics <number>       Default: ${DEFAULT_DIAGNOSTIC_LIMIT}. Setup failures are always shown.
   --no-diagnostic-limit
 `
 
@@ -100,9 +101,12 @@ function parseCli(argv: string[]): CliOptions | 'help' | 'version' {
   if (command === 'format' && parsed.values.check && parsed.values.write)
     throw new Error('--check and --write are mutually exclusive')
 
-  const maxDiagnostics = Number(parsed.values['max-diagnostics'] ?? 50)
+  const maxDiagnostics = Number(parsed.values['max-diagnostics'] ?? DEFAULT_DIAGNOSTIC_LIMIT)
   if (!Number.isInteger(maxDiagnostics) || maxDiagnostics < 1)
     throw new Error('--max-diagnostics must be a positive integer')
+  const { format } = parsed.values
+  if (format !== undefined && format !== 'agent' && format !== 'human' && format !== 'json')
+    throw new Error(`Invalid output format: ${format}. Expected agent, human, or json.`)
 
   return {
     changed,
@@ -112,12 +116,7 @@ function parseCli(argv: string[]): CliOptions | 'help' | 'version' {
     help: parsed.values.help ?? false,
     paths: parsed.positionals,
     production: parsed.values.production ?? false,
-    shared: {
-      format: outputFormat(parsed.values.format),
-      formatExplicit: parsed.values.format !== undefined,
-      maxDiagnostics,
-      noDiagnosticLimit: parsed.values['no-diagnostic-limit'] ?? false
-    },
+    shared: { format, maxDiagnostics: parsed.values['no-diagnostic-limit'] ? Infinity : maxDiagnostics },
     ...(since ? { since } : {}),
     typecheck: parsed.values.typecheck ?? false,
     write: parsed.values.write ?? false
@@ -259,7 +258,7 @@ async function main(): Promise<void> {
     writeResult(
       'agent-lint',
       result,
-      { format: json ? 'json' : 'agent', formatExplicit: json, maxDiagnostics: 50, noDiagnosticLimit: false },
+      { format: json ? 'json' : undefined, maxDiagnostics: DEFAULT_DIAGNOSTIC_LIMIT },
       cwd
     )
     process.exitCode = result.exitCode

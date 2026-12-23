@@ -104,7 +104,7 @@ export async function runDoctor(cwd: string): Promise<CommandResult> {
     (script) => script?.includes('agent-lint check') && script.includes('--typecheck')
   )
   if (scripts.typecheck || checksTypes) {
-    const prepared = await prepareTypecheck(cwd, packageJson, notes)
+    const prepared = await prepareTypecheck(cwd, packageJson, { manager, notes })
     if ('findings' in prepared) findings.push(...prepared.findings)
   }
 

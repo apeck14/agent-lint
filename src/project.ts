@@ -3,7 +3,6 @@ import path, { dirname, join } from 'node:path'
 
 import { COMPETING_CONFIG_NAMES } from './config-files.js'
 import { PACKAGE_NAME } from './package-metadata.js'
-import { runProcess } from './process.js'
 
 export type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'bun'
 
@@ -158,9 +157,4 @@ export function detectPackageManager(cwd: string, packageJson: PackageJson): Pac
 export function packageManagerAddArgs(manager: PackageManager, specifier: string): string[] {
   if (manager === 'yarn' || manager === 'bun') return ['add', '--dev', '--exact', specifier]
   return [manager === 'npm' ? 'install' : 'add', '--save-dev', '--save-exact', specifier]
-}
-
-export async function isGitRepository(cwd: string): Promise<boolean> {
-  const result = await runProcess('git', ['rev-parse', '--is-inside-work-tree'], cwd)
-  return result.exitCode === 0 && result.stdout.trim() === 'true'
 }
