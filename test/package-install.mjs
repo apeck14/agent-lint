@@ -44,8 +44,8 @@ try {
   assert.ok(tarball, 'pnpm pack did not create a tarball')
 
   // Resolve the exact version from the tarball throughout the test, including subsequent installs.
-  const project = { name: 'packed-consumer', packageManager, private: true, devDependencies: { [name]: version } }
-  write(consumer, 'package.json', JSON.stringify(project))
+  const project = { name: 'packed-consumer', private: true, devDependencies: { [name]: version }, packageManager }
+  write(consumer, 'package.json', JSON.stringify(project, null, 2) + '\n')
   write(
     consumer,
     'pnpm-workspace.yaml',
@@ -71,8 +71,6 @@ try {
   const initializedPackage = JSON.parse(read(consumer, 'package.json'))
   assert.equal(initializedPackage.devDependencies[name], manifest.version)
   assert.equal(initializedPackage.scripts.check, 'agent-lint check')
-  assert.match(read(consumer, 'AGENTS.md'), /pnpm run check/)
-  assert.equal(read(consumer, 'CLAUDE.md'), '@AGENTS.md\n')
 
   write(consumer, 'src/index.ts', 'export const ready = true\n')
 
@@ -98,9 +96,10 @@ try {
 
   write(consumer, 'jsconfig.json', '{"include":["missing"]}\n')
   write(consumer, 'src/index.ts', 'export const ready: boolean = 1\n')
-  write(consumer, 'tsconfig.app.json', '{"compilerOptions":{"noCheck":true},"include":["src"]}\n')
-  for (const compiler of ['5.6.3', '5.9.3', '6.0.3', '7.0.2', devDependencies.typescript]) {
+  for (const compiler of ['5.5.4', '5.6.3', '5.9.3', '6.0.3', '7.0.2', devDependencies.typescript]) {
     addDevDependency(`typescript@${compiler}`)
+    const compilerOptions = compiler === '5.5.4' ? {} : { noCheck: true }
+    write(consumer, 'tsconfig.app.json', JSON.stringify({ compilerOptions, include: ['src'] }))
     write(consumer, 'tsconfig.json', '{"extends":"./tsconfig.app.json"}\n')
     const result = agentLint('check', 'src', '--typecheck', '--format', 'json')
     assert.equal(result.status, 1, result.stderr || result.stdout)

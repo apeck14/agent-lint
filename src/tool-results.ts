@@ -129,8 +129,8 @@ export function parseOxlint(result: RunResult, cwd: string): CommandResult {
     }
   })
 
-  if (result.exitCode !== 0 && findings.length === 0) return executionFailure('oxlint', cwd, result)
-  return { exitCode: findings.length > 0 ? 1 : 0, findings }
+  if (result.error || (result.exitCode !== 0 && findings.length === 0)) return executionFailure('oxlint', cwd, result)
+  return { exitCode: result.exitCode === 0 ? 0 : 1, findings }
 }
 
 export function parseOxfmt(result: RunResult, cwd: string, write: boolean): CommandResult {

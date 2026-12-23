@@ -54,10 +54,15 @@ jobs:
           tarball=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP")
           docker run --rm -i --user node -v "$RUNNER_TEMP/$tarball:/tmp/agent-lint.tgz:ro" node:24-bookworm-slim sh -eu <<'SH'
           cd "$(mktemp -d)"
-          echo '{"name":"consumer","private":true,"type":"module"}' > package.json
+          cat > package.json <<'JSON'
+          {
+            "name": "consumer",
+            "private": true,
+            "type": "module"
+          }
+          JSON
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev /tmp/agent-lint.tgz
           npm ci --ignore-scripts --no-audit --no-fund
-          npm pkg set "devDependencies.@apeck14/agent-lint=$(./node_modules/.bin/agent-lint --version)"
           ./node_modules/.bin/agent-lint init
           ./node_modules/.bin/agent-lint doctor
           npm run check

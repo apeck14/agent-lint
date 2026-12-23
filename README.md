@@ -6,25 +6,34 @@
 One `check` script for Oxlint, Oxfmt, and optional project-wide type checking. Run `deadcode` separately
 after changing modules or dependencies to find unused files, exports, and packages with Knip.
 
-## Install or upgrade
+## Set up or migrate
 
-Run from the project or workspace root with **Node.js 22.18+**. Append `--dry-run` to preview changes.
+From the project or workspace root with **Node.js 22.18+**, use `npx @apeck14/agent-lint@latest init --dry-run`
+to preview setup. For a centrally approved version, install it first and run the local CLI instead.
 
 ```sh
-npx --yes @apeck14/agent-lint@latest init
+pnpm add -D -E @apeck14/agent-lint@1.1.0
+pnpm exec agent-lint init --dry-run
 ```
 
-`init` pins an exact dev dependency using your package manager. It preserves custom configs and scripts.
-Use the script names it reports, such as `agent:check` when `check` is taken. In workspaces, verify framework
-and test runner settings for tools declared only in child packages.
+Remove `--dry-run` to apply. `init` adds missing Oxlint and Oxfmt configs and three scripts
+(`check`, `fix`, `deadcode`). It preserves custom scripts and may use names like `agent:check`.
+It requests an exact dev dependency only when absent. **Upgrade existing installs through your package manager.**
 
-`init` can create `.gitattributes` and `CLAUDE.md`. To manage `AGENTS.md` yourself, put
-`<!-- agent-lint:preserve -->` anywhere in it before running `init`.
+- Compare existing rules and ignores before retiring old tools. Verify framework and test settings in workspaces.
+- To phase in a rule, use `createOxlintConfig({ rules: { 'typescript/no-explicit-any': 'warn' } })`.
+  Warnings pass unless Oxlint's `options.denyWarnings` or `options.maxWarnings` makes them fail.
+- Check for newly included source paths. Directories named `build`, `coverage`, `dist`, `out`, `output` and `vendor`
+  are skipped at the root and directly inside `apps/*` and `packages/*`. Use `ignores` in both factories for other
+  generated paths or to restore source, for example `ignores: ['!coverage/**']`.
 
 ## Keep fixes scoped
 
-Check edited files together, for example `pnpm exec agent-lint check src/a.ts src/b.ts`. Fix only affected
-files and recheck them. The full `check` script can also run project-wide TypeScript checks.
+Oxfmt expects LF by default. Check your Git checkout policy before a repository-wide fix.
+`init` leaves Git settings and agent instructions alone. For agents, consider this short workflow.
+
+> Check edited files together with `agent-lint check <paths>`. Only run `agent-lint fix <paths>` where needed,
+> then recheck. Finish with the full check script and relevant tests.
 
 `fix --changed` rewrites **whole files** with staged, unstaged or untracked edits. For a narrower selection,
 pass paths or quoted globs such as `"src/**/*.{ts,tsx}"`. Route segments like `[id]` are literal.
@@ -32,15 +41,16 @@ Missing paths, unmatched globs and `!` exclusions fail before writes.
 
 Even named imports can depend on initialization order. To opt back into sorting, use
 `createOxfmtConfig({ format: { sortImports: { sortSideEffects: false } } })`.
-Svelte formatting is opt-in via `format: { svelte: true }`.
+Use `tailwind: true` for class attributes or list functions explicitly with `tailwind: { functions: ['cx'] }`.
+Avoid sorting arguments to order-sensitive helpers such as `twMerge`. Svelte formatting uses `format: { svelte: true }`.
 
 ## TypeScript
 
 `check --typecheck` runs your project's custom `typecheck` script through its package manager.
 For plain `tsc --noEmit` without hooks, it runs declared local TypeScript **5.6+** directly against
 the root `tsconfig.json`. Appending `--pretty false` or `--noCheck false` keeps this shortcut.
-With no script it also supports `jsconfig.json`.
-Direct checks override `noCheck` and disable emit. Run `doctor` to spot a standalone script that skips type errors.
+Without a script, direct checks also support older compilers (tested with 5.5.4) and `jsconfig.json`.
+They disable emit and override `noCheck` where supported. Run `doctor` to spot a script that skips type errors.
 
 Paths and Git filters only narrow linting and formatting. For project references, provide a root
 `typecheck` script that checks every project. A root `tsc --noEmit` can miss referenced projects.
@@ -54,7 +64,7 @@ For [type-aware lint rules](https://oxc.rs/docs/guide/usage/linter/type-aware) s
 Run the full `check` script in CI. `--changed` skips commits. For a targeted check, use
 `agent-lint check --since <ref>` with enough Git history to find the merge base. This includes local edits.
 
-Exit code `1` means findings and `2` means a usage or execution error. The default preview spreads 50 findings
-across files and rules, reserving space for compiler errors. Setup failures stay visible even if they exceed
+Exit code `1` means a failed check and `2` means a usage or execution error. The default preview spreads 50 findings
+across files and rules, prioritizing errors over warnings. Setup failures stay visible even if they exceed
 `--max-diagnostics`. Agent text groups repeated findings. Use `--format json --no-diagnostic-limit` for every
 location with its full message.

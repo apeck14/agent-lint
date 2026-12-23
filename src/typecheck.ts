@@ -73,19 +73,20 @@ function parseOutput(result: RunResult, cwd: string, config = 'tsconfig.json'): 
   return { exitCode: 1, findings }
 }
 
-function resolveTypeScript(cwd: string, forScript: boolean): string | undefined {
+type Compiler = { binary: string; supportsNoCheck: boolean }
+
+function resolveTypeScript(cwd: string, forScript: boolean): Compiler | undefined {
   try {
     const require = createRequire(join(cwd, 'package.json'))
     // TypeScript 7 exports its manifest but hides the compiler subpath.
     const manifest = require.resolve('typescript/package.json')
-    if (forScript) {
-      // Leave older compilers and replacement packages to the project's own script.
-      const { name, version } = JSON.parse(readFileSync(manifest, 'utf8')) as { name: string; version: string }
-      const [major = 0, minor = 0] = version.split('.').map(Number)
-      if (name !== 'typescript' || major < 5 || (major === 5 && minor < 6)) return
-    }
-    const compiler = join(dirname(manifest), 'bin/tsc')
-    return statSync(compiler).isFile() ? compiler : undefined
+    const { name, version } = JSON.parse(readFileSync(manifest, 'utf8')) as { name: string; version: string }
+    const [major = 0, minor = 0] = version.split('.').map(Number)
+    const supportsNoCheck = major > 5 || (major === 5 && minor >= 6)
+    // Leave older compilers and replacement packages to the project's own script.
+    if (forScript && (name !== 'typescript' || !supportsNoCheck)) return
+    const binary = join(dirname(manifest), 'bin/tsc')
+    return statSync(binary).isFile() ? { binary, supportsNoCheck } : undefined
   } catch {
     return undefined
   }
@@ -117,7 +118,7 @@ export async function prepareTypecheck(
   cwd: string,
   packageJson: PackageJson,
   doctorNotes?: string[]
-): Promise<CommandResult | { manager: PackageManager } | { binary: string; config: string }> {
+): Promise<CommandResult | { manager: PackageManager } | (Compiler & { config: string })> {
   const { scripts } = packageJson
   const config = ['tsconfig.json', 'jsconfig.json'].find((name) => existsSync(join(cwd, name)))
   let manager: PackageManager | undefined
@@ -149,23 +150,26 @@ export async function prepareTypecheck(
     )
   }
 
-  const binary = resolveTypeScript(cwd, Boolean(manager))
-  if (!binary) {
+  const compiler = resolveTypeScript(cwd, Boolean(manager))
+  if (!compiler) {
     if (manager) return { manager }
     return typecheckFailure(cwd, 'typescript/not-installed', 'TypeScript is not installed in this repository', config)
   }
 
   // Resolve JSONC and inherited options with the project's compiler, off the normal check path.
-  const inspectScript = doctorNotes && manager && !scripts?.typecheck?.includes('--noCheck')
-  if (inspectScript || readFileSync(join(cwd, config), 'utf8').includes('references')) {
-    const result = await runProcess(process.execPath, [binary, '--showConfig', '--pretty', 'false', '-p', config], cwd)
+  if (doctorNotes || readFileSync(join(cwd, config), 'utf8').includes('references')) {
+    const result = await runProcess(
+      process.execPath,
+      [compiler.binary, '--showConfig', '--pretty', 'false', '-p', config],
+      cwd
+    )
     if (result.exitCode !== 0) return parseOutput(result, cwd, config)
     const { references, files, compilerOptions } = JSON.parse(result.stdout) as {
       references?: unknown[]
       files?: string[]
       compilerOptions?: { noCheck?: boolean }
     }
-    if (inspectScript && compilerOptions?.noCheck) {
+    if (doctorNotes && manager && compilerOptions?.noCheck && !scripts?.typecheck?.includes('--noCheck')) {
       doctorNotes.push(
         `advice: ${manager} run typecheck skips type errors because noCheck is enabled. Append --noCheck false to the script or use agent-lint check --typecheck.`
       )
@@ -179,14 +183,15 @@ export async function prepareTypecheck(
       )
     }
   }
-  return { binary, config }
+  return { ...compiler, config }
 }
 
 export async function runTypecheck(cwd: string): Promise<CommandResult> {
   const prepared = await prepareTypecheck(cwd, readPackageJson(cwd))
   if ('findings' in prepared) return prepared
   if ('manager' in prepared) return parseOutput(await runProcess(prepared.manager, ['run', 'typecheck'], cwd), cwd)
-  const { binary, config } = prepared
-  const args = [binary, '--noEmit', '--noCheck', 'false', '--pretty', 'false', '-p', config]
+  const { binary, config, supportsNoCheck } = prepared
+  const args = [binary, '--noEmit', '--pretty', 'false', '-p', config]
+  if (supportsNoCheck) args.push('--noCheck', 'false')
   return parseOutput(await runProcess(process.execPath, args, cwd), cwd, config)
 }

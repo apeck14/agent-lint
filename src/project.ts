@@ -11,6 +11,7 @@ export interface PackageJson {
   dependencies?: Record<string, string>
   devDependencies?: Record<string, string>
   name?: string
+  optionalDependencies?: Record<string, string>
   packageManager?: string
   peerDependencies?: Record<string, string>
   scripts?: Record<string, string>
@@ -44,14 +45,24 @@ export function readPackageJson(cwd: string): PackageJson {
   }
 }
 
-export function projectTools(
-  cwd: string,
-  packageJson: PackageJson
-): {
-  dependencies: Record<string, string>
-  migrationAdvice: string | undefined
-} {
-  const dependencies = { ...packageJson.dependencies, ...packageJson.devDependencies, ...packageJson.peerDependencies }
+export function projectDependencies(packageJson: PackageJson): Record<string, string> {
+  return {
+    ...packageJson.dependencies,
+    ...packageJson.devDependencies,
+    ...packageJson.optionalDependencies,
+    ...packageJson.peerDependencies
+  }
+}
+
+export function agentLintDependency(dependencies: Record<string, string>): string | undefined {
+  if (Object.hasOwn(dependencies, PACKAGE_NAME)) return PACKAGE_NAME
+  const target = `npm:${PACKAGE_NAME}`
+  return Object.keys(dependencies).find(
+    (name) => dependencies[name] === target || dependencies[name]?.startsWith(`${target}@`)
+  )
+}
+
+export function migrationAdvice(cwd: string, dependencies: Record<string, string>): string | undefined {
   const competing = [
     ...Object.keys(dependencies).filter(
       (name) =>
@@ -63,10 +74,9 @@ export function projectTools(
     ),
     ...COMPETING_CONFIG_NAMES.filter((name) => existsSync(join(cwd, name)))
   ]
-  const migrationAdvice = competing.length
+  return competing.length
     ? `Before removing ${competing.join(', ')}, compare custom rules and ignores, verify the new checks, and update affected CI jobs and Git hooks.`
     : undefined
-  return { dependencies, migrationAdvice }
 }
 
 function hasPnpmWorkspace(cwd: string): boolean {

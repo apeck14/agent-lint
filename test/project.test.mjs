@@ -2,21 +2,10 @@ import assert from 'node:assert/strict'
 import { copyFileSync, existsSync, mkdirSync, symlinkSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import test from 'node:test'
-import { pathToFileURL } from 'node:url'
 
+import { PACKAGE_NAME } from '../dist/package-metadata.js'
 import { runProcess } from '../dist/process.js'
-import {
-  createPinnedProject,
-  createProject,
-  git,
-  jsonResult,
-  read,
-  root,
-  run,
-  snapshot,
-  temporaryDirectory,
-  write
-} from './helpers.mjs'
+import { createProject, git, jsonResult, read, root, run, snapshot, temporaryDirectory, write } from './helpers.mjs'
 
 test(
   'Windows runs native Bun executables without requiring a cmd shim',
@@ -210,8 +199,8 @@ test('a flood of lint findings cannot hide a setup failure or the first compiler
   assert.ok(findings.some(({ file, rule }) => file === 'z.ts' && rule === 'TS2322'))
 })
 
-test('compiler option failures stay visible even when a source error sorts first', (t) => {
-  const directory = createProject(t)
+test('doctor and truncated checks surface compiler option failures', (t) => {
+  const directory = createProject(t, { packageJson: { scripts: { check: 'agent-lint check --typecheck' } } })
   linkTypeScript(directory)
   write(directory, 'a.ts', 'export const flag: boolean = 1\n')
   write(directory, 'tsconfig.json', '{"compilerOptions":{"badOption":true,"unknownOption":true},"include":["a.ts"]}\n')
@@ -221,6 +210,11 @@ test('compiler option failures stay visible even when a source error sorts first
   assert.deepEqual(
     findings.map(({ rule }) => rule),
     ['TS5023', 'TS5023']
+  )
+  const doctor = run(directory, ['doctor', '--format', 'json'])
+  assert.ok(
+    jsonResult(doctor).findings.some(({ rule }) => rule === 'TS5023'),
+    doctor.stdout
   )
 })
 
@@ -466,29 +460,29 @@ test('deadcode reports duplicate exports together at the first declaration', (t)
   assert.equal(duplicates[0].column, 14)
 })
 
-test('doctor checks a GitLab installation and advises on line endings without writing files', (t) => {
-  const directory = createPinnedProject(t, { private: true, type: 'module' })
-  write(directory, '.gitattributes', '*.sh text eol=lf\n')
-  write(directory, '.gitlab-ci.yml', 'include: ci/jobs.yml\n')
-  write(directory, 'eslint.config.mjs', 'export default []\n')
-  const setup = run(directory, ['init'])
-  assert.equal(setup.status, 0, setup.stderr || setup.stdout)
-  assert.match(setup.stdout, /Before removing eslint\.config\.mjs/)
-  write(directory, 'node_modules/@apeck14/agent-lint/package.json', '{"type":"module","exports":"./index.js"}')
-  write(
-    directory,
-    'node_modules/@apeck14/agent-lint/index.js',
-    `export * from '${pathToFileURL(join(root, 'dist/index.js')).href}'`
+test('doctor verifies local resolution without prescribing scripts, config imports or repository policy', (t) => {
+  const directory = createProject(t, {
+    packageJson: {
+      packageManager: undefined,
+      devDependencies: { [PACKAGE_NAME]: 'catalog:' },
+      scripts: { check: 'agent-lint check' }
+    }
+  })
+  const doctor = () => run(directory, ['doctor', '--format', 'json'])
+  const missing = doctor()
+  assert.equal(missing.status, 1, missing.stdout)
+  assert.deepEqual(
+    jsonResult(missing).findings.map(({ rule }) => rule),
+    ['doctor/dependency']
   )
+
+  write(directory, `node_modules/${PACKAGE_NAME}/index.js`, 'module.exports = {}\n')
   write(directory, 'src/broken.ts', 'const = invalid\n')
+  write(directory, 'CLAUDE.md', '@AGENTS.md\n')
   const before = snapshot(directory)
-  const result = run(directory, ['doctor', '--format', 'json'])
-  const output = jsonResult(result)
+  const result = doctor()
   assert.equal(result.status, 0, result.stderr || result.stdout)
-  assert.equal(output.total, 0)
-  assert.doesNotMatch(output.notes.join('\n'), /GitHub Actions|CI does not appear/)
-  assert.match(output.notes.join('\n'), /Before removing eslint\.config\.mjs/)
-  assert.match(output.notes.join('\n'), /Windows checkouts may fail formatting/)
+  assert.deepEqual(jsonResult(result).notes, ['package manager: npm'])
   assert.deepEqual(snapshot(directory), before)
 })
 

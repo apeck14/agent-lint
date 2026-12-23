@@ -182,16 +182,41 @@ test('fix preserves module initialization order unless import sorting is request
   }
 })
 
-test('fix leaves generated files untouched even when passed explicitly', (t) => {
-  const directory = createProject(t)
-  const generated = ['src/client.generated.ts', 'src/generated/schema.ts']
-  const source = 'export let value=1;\n'
-  for (const file of generated) write(directory, file, source)
-  write(directory, 'src/index.ts', source)
+test('Tailwind sorting requires opt-in and leaves order-sensitive function arguments alone', (t) => {
+  const source =
+    "import { twMerge } from 'tailwind-merge'\nexport const style = twMerge('flex block')\nexport const el = <div className='flex block' />\n"
+  for (const tailwind of [undefined, true]) {
+    const directory = createProject(t, {
+      oxfmt: { tailwind },
+      packageJson: { devDependencies: { tailwindcss: '4.3.3' } }
+    })
+    write(directory, 'src/style.tsx', source)
+    const result = run(directory, ['fix', 'src/style.tsx'])
+    assert.equal(result.status, 0, result.stdout)
+    assert.equal(
+      read(directory, 'src/style.tsx'),
+      tailwind ? source.replace("className='flex block'", "className='block flex'") : source
+    )
+  }
+})
 
-  const result = run(directory, ['fix', 'src/index.ts', ...generated])
+test('fix skips generated outputs, checks nested source and honors explicit re-inclusion', (t) => {
+  const ignores = ['!coverage/**']
+  const directory = createProject(t, { oxlint: { ignores }, oxfmt: { ignores } })
+  const generated = [
+    'src/client.generated.ts',
+    'src/generated/schema.ts',
+    'output/page.ts',
+    'apps/web/build/app.ts',
+    'packages/lib/dist/index.ts'
+  ]
+  const checked = ['src/output/renderer.ts', 'scripts/build/job.ts', 'src/coverage/index.ts', 'coverage/model.ts']
+  const source = 'export let value=1;\n'
+  for (const file of [...generated, ...checked]) write(directory, file, source)
+
+  const result = run(directory, ['fix', ...checked, ...generated])
   assert.equal(result.status, 0, result.stderr || result.stdout)
-  assert.equal(read(directory, 'src/index.ts'), 'export const value = 1\n')
+  for (const file of checked) assert.equal(read(directory, file), 'export const value = 1\n', file)
   for (const file of generated) assert.equal(read(directory, file), source)
 })
 
@@ -274,6 +299,26 @@ test('parse failures are findings and usage failures exit 2', (t) => {
   }
 })
 
+test('warnings stay visible and follow native Oxlint thresholds', (t) => {
+  const rules = { 'no-debugger': 'warn' }
+  const directory = createProject(t, { oxlint: { rules } })
+  write(directory, 'a.ts', 'debugger\n')
+  const result = run(directory, ['check', 'a.ts', '--format', 'agent'])
+  assert.equal(result.status, 0, result.stdout)
+  assert.match(result.stdout, /warning \[eslint\/no-debugger\]/)
+
+  for (const [options, status] of [
+    [{ maxWarnings: 1 }, 0],
+    [{ maxWarnings: 0 }, 1],
+    [{ denyWarnings: true }, 1]
+  ]) {
+    write(directory, 'oxlint.config.ts', 'export default ' + JSON.stringify({ options, rules }))
+    const lint = run(directory, ['lint', 'a.ts', '--format', 'json'])
+    assert.equal(lint.status, status, lint.stdout)
+    assert.equal(jsonResult(lint).findings[0].severity, 'warning')
+  }
+})
+
 test('config logs neither hide Oxlint warnings nor appear as formatting findings', (t) => {
   const directory = createProject(t)
   write(
@@ -297,6 +342,8 @@ test('config logs neither hide Oxlint warnings nor appear as formatting findings
       ['src/index.js', 'eslint/no-debugger', 'warning']
     ]
   )
+  const limited = run(directory, ['check', 'src', '--format', 'json', '--max-diagnostics', '1'])
+  assert.equal(jsonResult(limited).findings[0].rule, 'format')
 })
 
 test('doctor and check locate invalid configs without dumping runtime stacks', (t) => {

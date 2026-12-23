@@ -32,12 +32,19 @@ function publicFinding(finding: Finding): Finding {
 }
 
 function groupKey(finding: Finding): string {
-  return `${finding.file}\0${finding.rule}`
+  return `${finding.file}\0${finding.rule}\0${finding.severity}`
 }
 
 function selectFindings(findings: Finding[], limit: number): Finding[] {
   if (findings.length <= limit) return findings
 
+  const errors = findings.filter((finding) => finding.severity === 'error')
+  if (errors.length >= limit) return selectLocations(errors, limit)
+  const warnings = findings.filter((finding) => finding.severity === 'warning')
+  return [...errors, ...selectLocations(warnings, limit - errors.length)]
+}
+
+function selectLocations(findings: Finding[], limit: number): Finding[] {
   const selected = new Set<Finding>()
   const files = new Set<string>()
   const rules = new Set<string>()
@@ -116,12 +123,13 @@ function writeAgent(findings: Finding[]): void {
   for (const group of Map.groupBy(findings, groupKey).values()) {
     const first = group[0]
     if (!first) continue
-    if (group.length > 1) process.stdout.write(`${first.file} [${first.rule}]\n`)
+    const label = `${first.severity === 'warning' ? 'warning ' : ''}[${first.rule}]`
+    if (group.length > 1) process.stdout.write(`${first.file} ${label}\n`)
     for (const matches of Map.groupBy(group, fullMessage).values()) {
       const finding = matches[0]
       if (!finding) continue
       const locations = matches.map(({ line, column }) => `${line}:${column}`).join(', ')
-      const prefix = group.length === 1 ? `${first.file}:${locations} [${first.rule}]` : `  ${locations}`
+      const prefix = group.length === 1 ? `${first.file}:${locations} ${label}` : `  ${locations}`
       process.stdout.write(`${prefix} ${agentMessage(finding, seenHelp)}\n`)
     }
   }

@@ -208,7 +208,6 @@ export function createOxlintConfig(options: OxlintPresetOptions = {}): OxlintCon
     env: environments(options.environment ?? 'node'),
     ignorePatterns: [...COMMON_IGNORE_PATTERNS, ...(options.ignores ?? [])],
     options: {
-      denyWarnings: true,
       reportUnusedDisableDirectives: 'error',
       ...(options.typeAware ? { typeAware: true } : {})
     },

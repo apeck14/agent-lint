@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { join } from 'node:path'
 import test from 'node:test'
-import { pathToFileURL } from 'node:url'
 
 import { createOxfmtConfig, createOxlintConfig } from '../dist/index.js'
-import { root, temporaryDirectory, write } from './helpers.mjs'
 
 const COMMON_GENERATED_IGNORES = [
   '**/.next/**',
@@ -38,7 +34,6 @@ test('Oxlint provides strict framework defaults while consumer values win', () =
     testRunner: 'both'
   })
   assert.equal(config.categories.correctness, 'error')
-  assert.equal(config.options.denyWarnings, true)
   assert.equal(config.rules['import/no-cycle'], 'error')
   assert.equal(config.rules['typescript/no-explicit-any'], 'error')
   assert.deepEqual(config.rules['typescript/ban-ts-comment'], [
@@ -100,11 +95,10 @@ test('Oxfmt preserves the house style while final options win', () => {
   assert.deepEqual(config.overrides, [override])
   assert.deepEqual(config.sortTailwindcss, { functions: ['cx'], stylesheet: 'src/styles.css' })
   assert.ok(config.ignorePatterns.includes('**/npm-shrinkwrap.json'))
-  assert.ok(config.ignorePatterns.includes('**/output/**'))
   assert.ok(
     config.ignorePatterns.includes('**/{fixtures,__fixtures__,mocks}/**/*.{json,json5,jsonc,yaml,yml,html,md,mdx}')
   )
-  assert.equal(createOxfmtConfig({ tailwind: false }).sortTailwindcss, false)
+  assert.equal(createOxfmtConfig().sortTailwindcss, false)
 })
 
 test('lint and formatting ignore common generated repository output', () => {
@@ -115,34 +109,4 @@ test('lint and formatting ignore common generated repository output', () => {
     assert.ok(lintIgnores.includes(pattern), `missing Oxlint ignore: ${pattern}`)
     assert.ok(formatIgnores.includes(pattern), `missing Oxfmt ignore: ${pattern}`)
   }
-})
-
-test('Tailwind v3 and v4 projects are detected from repository files', (t) => {
-  const entry = pathToFileURL(join(root, 'dist', 'index.js')).href
-  const load = (directory) => {
-    const result = spawnSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '--eval',
-        `import { createOxfmtConfig } from '${entry}'; console.log(JSON.stringify(createOxfmtConfig().sortTailwindcss))`
-      ],
-      { cwd: directory, encoding: 'utf8', windowsHide: true }
-    )
-    assert.equal(result.status, 0, result.stderr || result.stdout)
-    return JSON.parse(result.stdout)
-  }
-
-  const versionThree = temporaryDirectory(t)
-  write(versionThree, 'package.json', '{"devDependencies":{"tailwindcss":"3.4.0"}}\n')
-  write(versionThree, 'tailwind.config.ts', 'export default {}\n')
-  assert.equal(load(versionThree).config, 'tailwind.config.ts')
-
-  const versionFour = temporaryDirectory(t)
-  write(versionFour, 'package.json', '{"devDependencies":{"tailwindcss":"4.1.0"}}\n')
-  write(versionFour, 'src/app/globals.css', "@import './reset.css';\n")
-  write(versionFour, 'src/index.css', "@import 'tailwindcss';\n")
-  const detected = load(versionFour)
-  assert.equal(detected.stylesheet, 'src/index.css')
-  assert.deepEqual(detected.functions, ['cn', 'cva', 'clsx', 'twMerge'])
 })
