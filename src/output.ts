@@ -11,14 +11,13 @@ function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0
 }
 
-function sortFindings(findings: Finding[]): Finding[] {
-  return [...findings].sort(
-    (left, right) =>
-      compareText(left.file, right.file) ||
-      left.line - right.line ||
-      left.column - right.column ||
-      compareText(left.rule, right.rule) ||
-      compareText(fullMessage(left), fullMessage(right))
+function compareFindings(left: Finding, right: Finding): number {
+  return (
+    compareText(left.file, right.file) ||
+    left.line - right.line ||
+    left.column - right.column ||
+    compareText(left.rule, right.rule) ||
+    compareText(fullMessage(left), fullMessage(right))
   )
 }
 
@@ -28,7 +27,8 @@ function fullMessage(finding: Finding): string {
 
 function publicFinding(finding: Finding): Finding {
   const { help: _help, blocking: _blocking, ...fields } = finding
-  return { ...fields, message: fullMessage(finding) }
+  fields.message = fullMessage(finding)
+  return fields
 }
 
 function groupKey(finding: Finding): string {
@@ -174,12 +174,12 @@ export function writeResult(
   cwd: string,
   githubActions = process.env.GITHUB_ACTIONS === 'true'
 ): void {
-  const normalized = sortFindings(
-    result.findings.map((finding) => ({
+  const normalized = result.findings
+    .map((finding) => ({
       ...finding,
       file: normalizedFile(cwd, finding.file)
     }))
-  )
+    .sort(compareFindings)
   const limit = options.noDiagnosticLimit ? normalized.length : options.maxDiagnostics
   const shown = selectFindings(normalized, limit)
   const omitted = normalized.length - shown.length

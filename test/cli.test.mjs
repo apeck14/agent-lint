@@ -417,7 +417,10 @@ test('doctor and check locate invalid configs without dumping runtime stacks', (
     const result = run(directory, [...args, '--max-diagnostics', '1', '--format', 'json'], { env: { PATH: directory } })
     assert.equal(result.status, args[0] === 'doctor' ? 1 : 2, result.stdout)
     const { findings } = jsonResult(result)
-    if (args[0] === 'doctor') assert.ok(findings.some(({ rule }) => rule === 'doctor/package-manager'))
+    if (args[0] === 'doctor') {
+      assert.ok(findings.some(({ rule }) => rule === 'doctor/package-manager'))
+      assert.ok(findings.some(({ rule }) => rule === 'doctor/dependency'))
+    }
     assert.ok(findings.every((finding) => !('blocking' in finding)))
     const messages = Object.fromEntries(findings.map(({ file, message }) => [file, message]))
     assert.match(messages['oxlint.config.ts'], /no-such-rule/)

@@ -12,7 +12,7 @@ import { prepareTypecheck } from './typecheck.js'
 
 function finding(cwd: string, rule: string, message: string, file = 'package.json'): Finding {
   return {
-    ...(rule.startsWith('config-') || rule === 'binary' || rule === 'package-manager' ? { blocking: true } : {}),
+    blocking: true,
     column: 1,
     file: join(cwd, file),
     line: 1,
@@ -84,8 +84,10 @@ export async function runDoctor(cwd: string): Promise<CommandResult> {
   }
 
   const scripts = packageJson.scripts ?? {}
-  const checkScripts = ['check', 'agent:check'].filter((name) => scripts[name]?.includes('agent-lint check'))
-  if (scripts.typecheck || checkScripts.some((name) => scripts[name]?.includes('--typecheck'))) {
+  const checksTypes = [scripts.check, scripts['agent:check']].some(
+    (script) => script?.includes('agent-lint check') && script.includes('--typecheck')
+  )
+  if (scripts.typecheck || checksTypes) {
     const prepared = await prepareTypecheck(cwd, packageJson, notes)
     if ('findings' in prepared) findings.push(...prepared.findings)
   }

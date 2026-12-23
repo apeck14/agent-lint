@@ -217,10 +217,6 @@ export async function initialize(cwd: string, dryRun: boolean): Promise<CommandR
     file = 'package.json'
     if (updateManifest) accessSync(join(cwd, file), constants.W_OK)
     if (changes.length || install) accessSync(cwd, constants.W_OK)
-    for (const change of changes) {
-      const path = join(cwd, change.file)
-      if (existsSync(path)) accessSync(path, constants.W_OK)
-    }
     const noChanges = !updateManifest && !changes.length
     if (noChanges) notes.push('no changes')
     if (dryRun || noChanges) return { exitCode: 0, findings: [], notes }
