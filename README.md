@@ -2,72 +2,50 @@
 
 [![npm version](https://img.shields.io/npm/v/@apeck14/agent-lint)](https://www.npmjs.com/package/@apeck14/agent-lint)
 [![CI](https://github.com/apeck14/agent-lint/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/apeck14/agent-lint/actions/workflows/ci.yml)
-[![License](https://img.shields.io/npm/l/@apeck14/agent-lint)](https://github.com/apeck14/agent-lint/blob/main/LICENSE)
 
-**Fast linting and formatting for JavaScript and TypeScript.**
+One `check` script for Oxlint, Oxfmt, and optional project-wide type checking. Run `deadcode` separately
+after changing modules or dependencies to find unused files, exports, and packages with Knip.
 
-`agent-lint` gives developers, AI coding agents, and CI one `check` script.
-It runs Oxlint, Oxfmt, and your configured type checker in parallel.
+## Install or upgrade
 
-> In [Oxc's benchmarks](https://oxc.rs/docs/guide/benchmarks#linter), Oxlint ran **up to 100× faster than ESLint**
-> and Oxfmt ran **35× faster than Prettier**.
-
-- 🛡️ **Catch bugs before review.** Flag circular imports, missing React Hook dependencies, and stray `test.only` calls in Jest or Vitest.
-- 🎯 **Keep diffs focused.** `fix --changed` applies lint fixes and formatting only to locally changed files.
-- 🤖 **Save agent context.** `AGENTS.md` lists your repo's commands. The CLI shows up to 50 one-line findings by default.
-- 🧹 **Clean up after refactors.** `deadcode` finds unused files, exports, and dependencies.
-
-## 🚀 Get started
-
-Run at the project or workspace root with **Node.js 22.18+**. Add `--dry-run` to preview changes.
+Run from the project or workspace root with **Node.js 22.18+**. Append `--dry-run` to preview changes.
 
 ```sh
 npx --yes @apeck14/agent-lint@latest init
 ```
 
-`init` detects **npm, pnpm, Yarn, or Bun**, pins the dev dependency, and adds typed configs and scripts.
-It preserves custom scripts and configs, then shows how to run `doctor` and your first check.
+`init` pins an exact dev dependency using your package manager. It preserves custom configs and scripts.
+Use the script names it reports, such as `agent:check` when `check` is taken. In workspaces, verify framework
+and test runner settings for tools declared only in child packages.
 
-<details>
-<summary>🛠️ Migrating an existing project or workspace</summary>
+`init` can create `.gitattributes` and `CLAUDE.md`. To manage `AGENTS.md` yourself, put
+`<!-- agent-lint:preserve -->` anywhere in it before running `init`.
 
-- Before removing ESLint or Prettier, compare rules and ignores, then verify CI and Git hooks.
-- If a script name is taken, use the name `init` reports, such as `agent:check`.
-- `init` detects React, Next.js, Jest, and Vitest at the root. Verify settings for tools declared only in child packages.
-- With TypeScript project references, use a root `typecheck` script that covers every project. `tsc --noEmit` can miss referenced projects.
-- `init` creates missing `.gitattributes` and `CLAUDE.md` files. Put `<!-- agent-lint:preserve -->` in `AGENTS.md` to keep it unchanged.
+## Keep fixes scoped
 
-</details>
+`npm run fix -- --changed` or `pnpm run fix --changed` selects staged, unstaged, and untracked files.
+If you have unrelated edits, replace `--changed` with explicit paths. Fixes can affect **whole files**,
+including unchanged lines.
 
-## 🔁 From local edits to CI
+The preset preserves bare side-effect import order but can reorder named imports. If startup depends on their
+order, set `format: { sortImports: false }` in `createOxfmtConfig` before running `fix`.
+Svelte formatting is opt-in via `format: { svelte: true }`.
 
-| Task              | npm                                      | pnpm                                   |
-| ----------------- | ---------------------------------------- | -------------------------------------- |
-| Check local edits | `npm exec -- agent-lint check --changed` | `pnpm exec agent-lint check --changed` |
-| Fix local edits   | `npm run fix -- --changed`               | `pnpm run fix --changed`               |
-| Check the project | `npm run check`                          | `pnpm run check`                       |
-| Find unused code  | `npm run deadcode`                       | `pnpm run deadcode`                    |
+## TypeScript
 
-`--changed` includes staged, unstaged, and untracked files. Pass paths instead to exclude unrelated work.
+`check --typecheck` prefers your project's `typecheck` script. Otherwise it runs local TypeScript **5.6+**
+against `tsconfig.json` or `jsconfig.json`, disabling emit and overriding `noCheck`. Paths and Git filters
+only narrow linting and formatting. For project references, provide a root `typecheck` script that checks
+every project. A root `tsc --noEmit` can miss referenced projects.
 
-> **Formatting sorts imports by default.** If startup depends on import order, set
-> `createOxfmtConfig({ format: { sortImports: false } })` in your Oxfmt config before running `fix`.
+For [type-aware lint rules](https://oxc.rs/docs/guide/usage/linter/type-aware) such as
+`typescript/no-floating-promises`, install `oxlint-tsgolint@7.1.2000` as a root dev dependency and add
+`typeAware: true` to your existing `createOxlintConfig` options. Keep `--typecheck` for compiler errors.
 
-Use the full project check in CI. Run tests separately. GitHub Actions displays findings as annotations.
+## CI and automation
 
-<details>
-<summary>🦊 GitLab CI</summary>
+Run the full `check` script in CI. `--changed` skips commits. For a targeted check, use
+`agent-lint check --since <ref>` with enough Git history to find the merge base. This includes local edits.
 
-```yaml
-agent-lint:
-  image: node:24-bookworm-slim
-  script:
-    - npm ci
-    - npm run check
-```
-
-`--changed` skips commits. To lint and check formatting on a merge request diff, use
-`npm exec -- agent-lint check --since "$CI_MERGE_REQUEST_DIFF_BASE_SHA"`.
-The job needs Git and [enough history](https://docs.gitlab.com/ci/runners/configure_runners/#shallow-cloning) to find the merge base.
-
-</details>
+Exit code `1` means findings and `2` means a usage or execution error. JSON output defaults to 50 findings.
+Use `--format json --no-diagnostic-limit` when collecting the complete report.

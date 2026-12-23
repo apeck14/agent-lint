@@ -58,7 +58,8 @@ jobs:
           echo '{"name":"consumer","private":true,"type":"module"}' > package.json
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev /tmp/agent-lint.tgz
           npm ci --ignore-scripts --no-audit --no-fund
-          AGENT_LINT_SKIP_INSTALL=1 ./node_modules/.bin/agent-lint init
+          npm pkg set "devDependencies.@apeck14/agent-lint=$(./node_modules/.bin/agent-lint --version)"
+          ./node_modules/.bin/agent-lint init
           ./node_modules/.bin/agent-lint doctor
           npm run check
           SH

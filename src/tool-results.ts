@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 
@@ -6,6 +6,7 @@ import type { JSONReport, JSONReportItem } from 'knip'
 
 import type { CommandResult, Finding, RunResult } from './cli-types.js'
 import { OXFMT_CONFIG_NAMES, OXLINT_CONFIG_NAMES } from './config-files.js'
+import { runNodePackageBin } from './process.js'
 
 const TOOL_CONFIG_NAMES = new Set<string>([...OXFMT_CONFIG_NAMES, ...OXLINT_CONFIG_NAMES])
 const CONFIG_FAILURE = /Failed to (?:load|parse|build) (?:oxlint )?config/i
@@ -96,15 +97,22 @@ function executionFailure(tool: Finding['tool'], cwd: string, result: RunResult)
   }
 }
 
+// Configs can log objects before Oxlint writes diagnostics or --print-config.
+function parseOxlintJson<T>(stdout: string): T {
+  const start = stdout.search(/^\{\s*"(?:diagnostics|plugins)"\s*:/m)
+  return JSON.parse(start > 0 ? stdout.slice(start) : stdout) as T
+}
+
 export function parseOxlint(result: RunResult, cwd: string): CommandResult {
   let parsed: OxlintJson
   try {
-    parsed = JSON.parse(result.stdout) as OxlintJson
+    parsed = parseOxlintJson(result.stdout)
   } catch {
-    return result.exitCode === 0 ? { exitCode: 0, findings: [] } : executionFailure('oxlint', cwd, result)
+    return executionFailure('oxlint', cwd, result)
   }
+  if (!Array.isArray(parsed?.diagnostics)) return executionFailure('oxlint', cwd, result)
 
-  const findings: Finding[] = (parsed.diagnostics ?? []).map((diagnostic) => {
+  const findings: Finding[] = parsed.diagnostics.map((diagnostic) => {
     const span = diagnostic.labels?.find((label) => label.span)?.span
     const message = diagnostic.message ?? 'Unknown lint violation'
     const help = diagnostic.help?.trim()
@@ -128,34 +136,58 @@ export function parseOxfmt(result: RunResult, cwd: string, write: boolean): Comm
   if (result.exitCode === 0) return { exitCode: 0, findings: [] }
   if (write || CONFIG_FAILURE.test(result.stderr)) return executionFailure('oxfmt', cwd, result)
 
-  const files = result.stdout.split(/\r?\n/).filter(Boolean)
-  const findings: Finding[] = files.map((file) => ({
-    column: 1,
-    file: absolute(cwd, file),
-    line: 1,
-    message: 'File is not formatted',
-    rule: 'format',
-    severity: 'error',
-    tool: 'oxfmt'
-  }))
+  // Config logs share stdout with --list-different. Preserve whitespace in real filenames.
+  const findings: Finding[] = []
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (!line) continue
+    const file = absolute(cwd, line)
+    if (!statSync(file, { throwIfNoEntry: false })?.isFile()) continue
+    findings.push({
+      column: 1,
+      file,
+      line: 1,
+      message: 'File is not formatted',
+      rule: 'format',
+      severity: 'error',
+      tool: 'oxfmt'
+    })
+  }
 
   if (findings.length === 0) return executionFailure('oxfmt', cwd, result)
   const differences: CommandResult = { exitCode: 1, findings }
   return result.exitCode === 1 ? differences : mergeResults([differences, executionFailure('oxfmt', cwd, result)])
 }
 
-function knipFindings(issues: JSONReport['issues'], cwd: string): Finding[] {
+// Knip doesn't see the backend loaded by our bundled Oxlint. Only probe when
+// it actually reports the root dependency, and keep the finding on config errors.
+async function usesTypeAwareLinting(cwd: string): Promise<boolean> {
+  try {
+    const result = await runNodePackageBin('oxlint', ['--print-config'], cwd)
+    if (result.exitCode !== 0) return false
+    const config = parseOxlintJson<{ options?: { typeAware?: boolean } }>(result.stdout)
+    return config.options?.typeAware === true
+  } catch {
+    return false
+  }
+}
+
+async function knipFindings(issues: JSONReport['issues'], cwd: string): Promise<Finding[]> {
   const findings: Finding[] = []
   for (const { file, owners: _owners, ...groups } of issues) {
+    const path = absolute(cwd, file)
     for (const [issueType, entries] of Object.entries(groups)) {
       if (issueType === 'files' && TOOL_CONFIG_NAMES.has(basename(file))) continue
+      const rootDependency =
+        file === 'package.json' && (issueType === 'devDependencies' || issueType === 'dependencies')
       for (const entry of entries) {
-        const detail: JSONReportItem | undefined = Array.isArray(entry) ? entry[0] : entry
+        const grouped = Array.isArray(entry)
+        const detail: JSONReportItem | undefined = grouped ? entry[0] : entry
         if (!detail) continue
-        const name = Array.isArray(entry) ? entry.map((item) => item.name).join(', ') : entry.name
+        const name = grouped ? entry.map((item) => item.name).join(', ') : entry.name
+        if (rootDependency && name === 'oxlint-tsgolint' && (await usesTypeAwareLinting(cwd))) continue
         findings.push({
           column: detail.col ?? 1,
-          file: absolute(cwd, file),
+          file: path,
           line: detail.line ?? 1,
           message: `${issueType}: ${name}`,
           rule: `knip/${issueType}`,
@@ -168,11 +200,11 @@ function knipFindings(issues: JSONReport['issues'], cwd: string): Finding[] {
   return findings
 }
 
-export function parseKnip(result: RunResult, cwd: string): CommandResult {
+export async function parseKnip(result: RunResult, cwd: string): Promise<CommandResult> {
   try {
     const { issues } = JSON.parse(result.stdout) as JSONReport
     if (!Array.isArray(issues)) return executionFailure('knip', cwd, result)
-    const findings = knipFindings(issues, cwd)
+    const findings = await knipFindings(issues, cwd)
     return { exitCode: findings.length > 0 ? 1 : 0, findings }
   } catch {
     return executionFailure('knip', cwd, result)

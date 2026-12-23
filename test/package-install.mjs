@@ -10,10 +10,10 @@ import { jsonResult, read, root, write } from './helpers.mjs'
 const pnpmCli = process.env.npm_execpath
 if (!pnpmCli) throw new Error('pnpm CLI path is unavailable')
 
-const { packageManager } = JSON.parse(read(root, 'package.json'))
+const { name, version, devDependencies, packageManager } = JSON.parse(read(root, 'package.json'))
 const directory = mkdtempSync(join(tmpdir(), 'agent-lint-package-'))
 const consumer = join(directory, 'consumer')
-const installedRoot = join(consumer, 'node_modules', '@apeck14', 'agent-lint')
+const installedRoot = join(consumer, 'node_modules', name)
 
 function pnpm(args, cwd) {
   const result = spawnSync(process.execPath, [pnpmCli, ...args], {
@@ -25,11 +25,15 @@ function pnpm(args, cwd) {
   assert.equal(result.status, 0, result.stderr || result.stdout)
 }
 
+function addDevDependency(specifier) {
+  pnpm(['add', '--prefer-offline', '--ignore-scripts', '--save-dev', '--save-exact', specifier], consumer)
+}
+
 function agentLint(...args) {
   return spawnSync(process.execPath, [join(installedRoot, 'dist', 'cli.js'), ...args], {
     cwd: consumer,
     encoding: 'utf8',
-    env: { ...process.env, AGENT_LINT_SKIP_INSTALL: '1', FORCE_COLOR: '0', NO_COLOR: '1' },
+    env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' },
     windowsHide: true
   })
 }
@@ -39,9 +43,15 @@ try {
   const tarball = readdirSync(directory).find((name) => name.endsWith('.tgz'))
   assert.ok(tarball, 'pnpm pack did not create a tarball')
 
-  write(consumer, 'package.json', `${JSON.stringify({ name: 'packed-consumer', packageManager, private: true })}\n`)
-  write(consumer, 'pnpm-workspace.yaml', 'minimumReleaseAge: 10080\nminimumReleaseAgeStrict: true\n')
-  pnpm(['add', '--prefer-offline', '--ignore-scripts', '--save-exact', join(directory, tarball)], consumer)
+  // Resolve the exact version from the tarball throughout the test, including subsequent installs.
+  const project = { name: 'packed-consumer', packageManager, private: true, devDependencies: { [name]: version } }
+  write(consumer, 'package.json', JSON.stringify(project))
+  write(
+    consumer,
+    'pnpm-workspace.yaml',
+    `${read(root, 'pnpm-workspace.yaml')}\noverrides:\n  '${name}': 'file:../${tarball}'\n`
+  )
+  pnpm(['install', '--prefer-offline', '--ignore-scripts'], consumer)
 
   const manifest = JSON.parse(read(installedRoot, 'package.json'))
   assert.deepEqual(Object.keys(manifest.dependencies).sort(), ['knip', 'oxfmt', 'oxlint'])
@@ -56,11 +66,10 @@ try {
   assert.equal(typeof api.createOxlintConfig, 'function')
   assert.equal(typeof api.createOxfmtConfig, 'function')
 
-  const localManifest = read(consumer, 'package.json')
   const initialized = agentLint('init', '--format', 'json')
   assert.equal(initialized.status, 0, initialized.stderr || initialized.stdout)
   const initializedPackage = JSON.parse(read(consumer, 'package.json'))
-  assert.equal(initializedPackage.devDependencies['@apeck14/agent-lint'], manifest.version)
+  assert.equal(initializedPackage.devDependencies[name], manifest.version)
   assert.equal(initializedPackage.scripts.check, 'agent-lint check')
   assert.match(read(consumer, 'AGENTS.md'), /pnpm run check/)
   assert.equal(read(consumer, 'CLAUDE.md'), '@AGENTS.md\n')
@@ -87,16 +96,11 @@ try {
   assert.equal(fixed.status, 0, fixed.stderr || fixed.stdout)
   assert.equal(read(consumer, 'src/App.tsx'), 'export const ready = true\n')
 
-  // Restore the tarball reference so pnpm doesn't look up the unpublished version pinned by init.
-  write(consumer, 'package.json', localManifest)
-  write(consumer, 'tsconfig.app.json', '{"include":["src"]}\n')
   write(consumer, 'jsconfig.json', '{"include":["missing"]}\n')
   write(consumer, 'src/index.ts', 'export const ready: boolean = 1\n')
-  for (const version of ['5.9.3', '6.0.3', '7.0.2']) {
-    pnpm(
-      ['add', '--prefer-offline', '--ignore-scripts', '--save-dev', '--save-exact', `typescript@${version}`],
-      consumer
-    )
+  write(consumer, 'tsconfig.app.json', '{"compilerOptions":{"noCheck":true},"include":["src"]}\n')
+  for (const compiler of ['5.6.3', '5.9.3', '6.0.3', '7.0.2', devDependencies.typescript]) {
+    addDevDependency(`typescript@${compiler}`)
     write(consumer, 'tsconfig.json', '{"extends":"./tsconfig.app.json"}\n')
     const result = agentLint('check', 'src', '--typecheck', '--format', 'json')
     assert.equal(result.status, 1, result.stderr || result.stdout)
@@ -111,13 +115,52 @@ try {
     assert.equal(empty.status, 2, empty.stderr || empty.stdout)
     assert.equal(jsonResult(empty).findings[0].rule, 'typescript/project-references')
     assert.equal(existsSync(join(consumer, 'src/index.js')), false)
-    process.stdout.write(`TypeScript ${version}: expected diagnostic received\n`)
+    process.stdout.write(`TypeScript ${compiler}: expected diagnostic received\n`)
   }
+
+  // Only the consumer opting into type-aware linting should need the backend.
+  write(consumer, 'tsconfig.json', '{"compilerOptions":{"strict":true},"include":["src"]}\n')
+  write(consumer, 'src/save.ts', 'async function save() {\n  return 42\n}\nsave()\n')
+  const ordinary = agentLint('lint', 'src/save.ts')
+  assert.equal(ordinary.status, 0, ordinary.stderr || ordinary.stdout)
+  const config = 'oxlint.config.mts'
+  const originalConfig = read(consumer, config)
+  write(
+    consumer,
+    config,
+    `import { createOxlintConfig } from '${name}'\nexport default createOxlintConfig({ typeAware: true })\n`
+  )
+  const unavailable = agentLint('lint', 'src/save.ts', '--format', 'json')
+  assert.equal(unavailable.status, 2, unavailable.stdout)
+  assert.match(jsonResult(unavailable).findings[0].message, /oxlint-tsgolint/)
+  addDevDependency('oxlint-tsgolint@7.1.2000')
+  const typed = agentLint('check', 'src/save.ts', '--typecheck', '--format', 'json')
+  assert.equal(typed.status, 1, typed.stderr || typed.stdout)
+  assert.deepEqual(
+    jsonResult(typed).findings.map(({ file, rule }) => [file, rule]),
+    [
+      ['src/index.ts', 'TS2322'],
+      ['src/save.ts', 'typescript/no-floating-promises']
+    ],
+    typed.stdout
+  )
+  const fix = agentLint('fix', 'src/save.ts', '--format', 'json')
+  assert.equal(fix.status, 1, fix.stdout)
+  assert.equal(jsonResult(fix).findings[0].rule, 'typescript/no-floating-promises')
+  assert.match(read(consumer, 'src/save.ts'), /^save\(\)$/m)
+
+  const unusedBackend = () => {
+    const result = agentLint('deadcode', '--format', 'json')
+    assert.notEqual(result.status, 2, result.stderr || result.stdout)
+    return jsonResult(result).findings.some((issue) => issue.message === 'devDependencies: oxlint-tsgolint')
+  }
+  assert.equal(unusedBackend(), false)
+  write(consumer, config, originalConfig)
+  assert.equal(unusedBackend(), true)
 
   // An in-place install can reuse the native bindings from the healthy installation.
   rmSync(join(consumer, 'node_modules'), { recursive: true, force: true })
   pnpm(['install', '--no-optional', '--ignore-scripts', '--frozen-lockfile', '--offline'], consumer)
-  write(consumer, 'package.json', JSON.stringify(initializedPackage))
   const broken = agentLint('doctor', '--format', 'json')
   assert.equal(broken.status, 1, broken.stderr || broken.stdout)
   const missing = jsonResult(broken).findings

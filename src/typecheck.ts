@@ -8,6 +8,7 @@ import { runProcess } from './process.js'
 import { detectPackageManager, readPackageJson } from './project.js'
 
 const TYPESCRIPT_DIAGNOSTIC = /^(?:(.+)\((\d+),(\d+)\):\s+)?(error|warning)\s+(TS\d+):\s+(.+)$/
+const PRETTY_DIAGNOSTIC = /^(.+):(\d+):(\d+) - (error|warning)\s+(TS\d+):\s+(.+)$/
 
 function typecheckFailure(cwd: string, rule: string, message: string, file = 'package.json'): CommandResult {
   return {
@@ -34,7 +35,7 @@ function parseOutput(result: RunResult, cwd: string, config = 'tsconfig.json'): 
   let current: Finding | undefined
   for (const raw of lines) {
     const line = raw.trim()
-    const match = TYPESCRIPT_DIAGNOSTIC.exec(line)
+    const match = TYPESCRIPT_DIAGNOSTIC.exec(line) ?? PRETTY_DIAGNOSTIC.exec(line)
     if (!match) {
       if (current && line && /^\s/.test(raw)) current.message += ` ${line}`
       else current = undefined
@@ -151,9 +152,6 @@ export async function runTypecheck(cwd: string): Promise<CommandResult> {
   const prepared = await prepareDirectTypecheck(cwd)
   if ('findings' in prepared) return prepared
   const { binary, config } = prepared
-  return parseOutput(
-    await runProcess(process.execPath, [binary, '--noEmit', '--pretty', 'false', '-p', config], cwd),
-    cwd,
-    config
-  )
+  const args = [binary, '--noEmit', '--noCheck', 'false', '--pretty', 'false', '-p', config]
+  return parseOutput(await runProcess(process.execPath, args, cwd), cwd, config)
 }

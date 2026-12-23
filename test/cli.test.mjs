@@ -54,6 +54,29 @@ test('format write and safe lint fixes modify files', (t) => {
   assert.equal(read(directory, 'src/fix.ts'), 'export const value = 1\n')
 })
 
+test('Svelte formatting stays opt-in and native formatting is idempotent', (t) => {
+  const file = 'src/App.svelte'
+  const source = '<script lang="ts">const answer:number=42;</script><p>{answer}</p>\n'
+  for (const format of [{}, { svelte: false }]) {
+    const directory = createProject(t, { oxfmt: { format } })
+    write(directory, file, source)
+    const result = run(directory, ['format', file, '--write'])
+    assert.equal(result.status, 0, result.stderr || result.stdout)
+    assert.equal(read(directory, file), source)
+  }
+
+  const directory = createProject(t, { oxfmt: { format: { svelte: true } } })
+  write(directory, file, source)
+  const check = run(directory, ['format', 'src', '--format', 'json'])
+  assert.equal(check.status, 1, check.stdout)
+  assert.equal(jsonResult(check).findings[0].file, file)
+  const formatted = run(directory, ['format', file, '--write'])
+  assert.equal(formatted.status, 0, formatted.stderr || formatted.stdout)
+  assert.match(read(directory, file), /const answer: number = 42\n/)
+  const clean = run(directory, ['format', file, '--check'])
+  assert.equal(clean.status, 0, clean.stderr || clean.stdout)
+})
+
 test('lint reports stale directives and preserves suppressions still in use', (t) => {
   const directory = createProject(t)
   const directive = '// oxlint-disable-next-line no-debugger\n'
@@ -197,6 +220,31 @@ test('parse failures are findings and usage failures exit 2', (t) => {
   }
 })
 
+test('config logs neither hide Oxlint warnings nor appear as formatting findings', (t) => {
+  const directory = createProject(t)
+  write(
+    directory,
+    'oxlint.config.ts',
+    "console.log({ loading: 'lint' })\nexport default { rules: { 'no-debugger': 'warn' } }\n"
+  )
+  write(
+    directory,
+    'oxfmt.config.ts',
+    "console.log('Loading formatter')\nconsole.log(process.cwd())\nexport default { semi: false }\n"
+  )
+  write(directory, 'src/index.js', 'debugger;\ndebugger;\n')
+  const result = run(directory, ['check', 'src', '--format', 'json'])
+  assert.equal(result.status, 1, result.stderr || result.stdout)
+  assert.deepEqual(
+    jsonResult(result).findings.map(({ file, rule, severity }) => [file, rule, severity]),
+    [
+      ['src/index.js', 'eslint/no-debugger', 'warning'],
+      ['src/index.js', 'format', 'error'],
+      ['src/index.js', 'eslint/no-debugger', 'warning']
+    ]
+  )
+})
+
 test('doctor and check locate invalid configs without dumping runtime stacks', (t) => {
   const directory = createProject(t)
   write(directory, 'src/index.ts', 'export const ok = true\n')
@@ -322,6 +370,21 @@ test('consumer-installed tools cannot override the package engines', (t) => {
   write(directory, 'node_modules/oxlint/bin/oxlint', 'process.exit(99)\n')
   const result = run(directory, ['lint', 'src/index.ts', '--format', 'json'])
   assert.equal(result.status, 0, result.stderr || result.stdout)
+})
+
+test('unused bindings are reported in JavaScript and TypeScript unless prefixed with an underscore', (t) => {
+  const directory = createProject(t)
+  const source = 'const _ignored = 1\nconst unused = 2\n'
+  write(directory, 'src/main.js', source)
+  write(directory, 'src/module.ts', source)
+  const result = run(directory, ['lint', 'src', '--format', 'json'])
+  assert.deepEqual(
+    jsonResult(result).findings.map(({ file, line, rule }) => [file, line, rule]),
+    [
+      ['src/main.js', 2, 'eslint/no-unused-vars'],
+      ['src/module.ts', 2, 'eslint/no-unused-vars']
+    ]
+  )
 })
 
 test('undeclared names are errors in JavaScript and JSX while TypeScript handles its own globals', (t) => {

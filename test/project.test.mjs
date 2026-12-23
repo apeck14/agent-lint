@@ -5,7 +5,18 @@ import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 
 import { runProcess } from '../dist/process.js'
-import { createProject, git, jsonResult, root, run, snapshot, temporaryDirectory, write } from './helpers.mjs'
+import {
+  createPinnedProject,
+  createProject,
+  git,
+  jsonResult,
+  read,
+  root,
+  run,
+  snapshot,
+  temporaryDirectory,
+  write
+} from './helpers.mjs'
 
 test(
   'Windows runs native Bun executables without requiring a cmd shim',
@@ -34,6 +45,19 @@ function initializeRepository(directory) {
   git(directory, ['add', '.'])
   git(directory, ['commit', '--allow-empty', '-m', 'base'])
 }
+
+test('fix --changed treats a leading ! as part of the filename, never a formatter exclusion', (t) => {
+  const directory = createProject(t)
+  const source = 'export const value=1;\n'
+  write(directory, 'untouched.ts', source)
+  initializeRepository(directory)
+  write(directory, '!urgent.ts', source)
+
+  const result = run(directory, ['fix', '--changed'])
+  assert.equal(result.status, 0, result.stdout)
+  assert.equal(read(directory, 'untouched.ts'), source)
+  assert.equal(read(directory, '!urgent.ts'), 'export const value = 1\n')
+})
 
 test('changed mode includes staged and untracked files', (t) => {
   const directory = createProject(t)
@@ -147,11 +171,39 @@ test('Git selection from a nested package includes every change and excludes sib
 
 const typecheckArgs = ['check', 'src', '--typecheck', '--format', 'json']
 
+function linkTypeScript(directory) {
+  mkdirSync(join(directory, 'node_modules'))
+  symlinkSync(join(root, 'node_modules/typescript'), join(directory, 'node_modules/typescript'), 'junction')
+}
+
+test('direct checking catches errors with inherited noCheck and TypeScript 7.1 import attributes', (t) => {
+  const directory = createProject(t)
+  linkTypeScript(directory)
+  write(directory, 'base.json', '{"compilerOptions":{"module":"nodenext","noCheck":true}}\n')
+  write(directory, 'tsconfig.json', '{"extends":"./base.json","include":["src"]}\n')
+  write(
+    directory,
+    'src/assets.d.ts',
+    "declare module '*' with { type: 'text' } {\n  const text: string\n  export default text\n}\n"
+  )
+  write(
+    directory,
+    'src/index.ts',
+    "import text from './notes.txt' with { type: 'text' }\nexport const size: number = text\n"
+  )
+  const result = run(directory, typecheckArgs)
+  assert.equal(result.status, 1, result.stderr || result.stdout)
+  assert.deepEqual(
+    jsonResult(result).findings.map(({ file, rule }) => [file, rule]),
+    [['src/index.ts', 'TS2322']]
+  )
+  assert.equal(existsSync(join(directory, 'src/index.js')), false)
+})
+
 test('project references require a typecheck script only when the root has no inputs', (t) => {
   const scripts = { check: 'agent-lint check --typecheck' }
   const directory = createProject(t, { packageJson: { scripts } })
-  mkdirSync(join(directory, 'node_modules'))
-  symlinkSync(join(root, 'node_modules/typescript'), join(directory, 'node_modules/typescript'), 'junction')
+  linkTypeScript(directory)
   write(directory, 'src/App.tsx', 'export const message: string = 123\n')
   write(directory, 'tsconfig.app.json', '{"compilerOptions":{"composite":true},"include":["src"]}\n')
   write(directory, 'root.ts', 'export const value: number = false\n')
@@ -181,13 +233,14 @@ test('project references require a typecheck script only when the root has no in
     doctor.stdout
   )
 
-  scripts.typecheck = 'node node_modules/typescript/bin/tsc --noEmit -p tsconfig.app.json'
+  scripts.typecheck = 'node node_modules/typescript/bin/tsc --noEmit --pretty -p tsconfig.app.json'
   write(directory, 'package.json', JSON.stringify({ type: 'module', scripts }))
   const checked = run(directory, typecheckArgs)
   assert.equal(checked.status, 1, checked.stdout)
   const [error] = jsonResult(checked).findings
   assert.equal(error.file, 'src/App.tsx')
   assert.equal(error.rule, 'TS2322')
+  assert.deepEqual([error.line, error.column], [1, 14])
   assert.equal(existsSync(join(directory, 'src/App.js')), false)
 })
 
@@ -237,15 +290,14 @@ test('typecheck prefers the project script over a config and rejects recursion',
 
 test('direct typecheck uses the full jsconfig project even with a narrower lint path', (t) => {
   const directory = createProject(t)
-  write(directory, 'jsconfig.json', '{"compilerOptions":{"checkJs":true},"include":["src"]}\n')
+  write(directory, 'jsconfig.json', '{"compilerOptions":{"checkJs":true,"noCheck":true},"include":["src"]}\n')
   write(
     directory,
     'src/index.js',
     'const source = { value: 1 }\n/** @type {{ value: string }} */\nexport const data = source\n'
   )
   write(directory, 'src/clean.js', 'export const clean = true\n')
-  mkdirSync(join(directory, 'node_modules'))
-  symlinkSync(join(root, 'node_modules/typescript'), join(directory, 'node_modules/typescript'), 'junction')
+  linkTypeScript(directory)
   const result = run(directory, ['check', 'src/clean.js', '--typecheck', '--format', 'json'])
   assert.equal(result.status, 1, result.stdout)
   const { findings } = jsonResult(result)
@@ -312,12 +364,11 @@ test('deadcode reports duplicate exports together at the first declaration', (t)
 })
 
 test('doctor checks a GitLab installation and advises on line endings without writing files', (t) => {
-  const directory = temporaryDirectory(t)
-  write(directory, 'package.json', '{"private":true,"type":"module"}\n')
+  const directory = createPinnedProject(t, { private: true, type: 'module' })
   write(directory, '.gitattributes', '*.sh text eol=lf\n')
   write(directory, '.gitlab-ci.yml', 'include: ci/jobs.yml\n')
   write(directory, 'eslint.config.mjs', 'export default []\n')
-  const setup = run(directory, ['init'], { env: { AGENT_LINT_SKIP_INSTALL: '1' } })
+  const setup = run(directory, ['init'])
   assert.equal(setup.status, 0, setup.stderr || setup.stdout)
   assert.match(setup.stdout, /Before removing eslint\.config\.mjs/)
   write(directory, 'node_modules/@apeck14/agent-lint/package.json', '{"type":"module","exports":"./index.js"}')

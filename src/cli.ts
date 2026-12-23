@@ -146,7 +146,9 @@ async function lint(cwd: string, paths: string[], fix: boolean): Promise<Command
 
 async function format(cwd: string, paths: string[], write: boolean): Promise<CommandResult> {
   if (paths.length === 0) return { exitCode: 0, findings: [] }
-  const args = [write ? '--write' : '--list-different', '--no-error-on-unmatched-pattern', '--', ...paths]
+  // Oxfmt treats a leading ! as an exclusion even after -- and can then format the entire project.
+  const inputs = paths.map((path) => (path.startsWith('!') && existsSync(path) ? './' + path : path))
+  const args = [write ? '--write' : '--list-different', '--no-error-on-unmatched-pattern', '--', ...inputs]
   return parseOxfmt(await runNodePackageBin('oxfmt', args, cwd), cwd, write)
 }
 

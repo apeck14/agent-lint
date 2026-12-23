@@ -73,6 +73,16 @@ test('Oxlint provides strict framework defaults while consumer values win', () =
   assert.deepEqual(config.overrides.at(-1), override)
 })
 
+test('type-aware linting is opt-in and leaves project typechecking separate', () => {
+  for (const options of [{}, { typeAware: false }]) {
+    assert.equal(createOxlintConfig(options).options.typeAware, undefined)
+  }
+  const config = createOxlintConfig({ typeAware: true, rules: { 'typescript/no-floating-promises': 'off' } })
+  assert.equal(config.options.typeAware, true)
+  assert.equal(config.options.typeCheck, undefined)
+  assert.equal(config.rules['typescript/no-floating-promises'], 'off')
+})
+
 test('Oxfmt preserves the house style while final options win', () => {
   const override = { files: ['legacy/**'], printWidth: 80 }
   const config = createOxfmtConfig({

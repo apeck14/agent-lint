@@ -82,7 +82,13 @@ export function createOxfmtConfig(options: OxfmtPresetOptions = {}): Oxfmtrc {
 
   return {
     endOfLine: 'lf',
-    ignorePatterns: [...COMMON_IGNORE_PATTERNS, ...FORMAT_ONLY_IGNORE_PATTERNS, ...(options.ignores ?? [])],
+    ignorePatterns: [
+      ...COMMON_IGNORE_PATTERNS,
+      ...FORMAT_ONLY_IGNORE_PATTERNS,
+      // Oxfmt 0.84 formats Svelte even with svelte: false. Preserve the preset's opt-in behavior.
+      ...(options.format?.svelte ? [] : ['**/*.svelte']),
+      ...(options.ignores ?? [])
+    ],
     jsxSingleQuote: true,
     printWidth: 120,
     semi: false,

@@ -11,8 +11,7 @@ import {
   detectPackageManager,
   packageManagerAddArgs,
   projectTools,
-  readPackageJson,
-  type PackageJson
+  readPackageJson
 } from './project.js'
 import type { AgentLintEnvironment, AgentLintFramework, AgentLintTestRunner } from './types.js'
 
@@ -151,11 +150,16 @@ function setManagedFile(
     notes.push(`preserved customized ${name}; update factory options manually if detection changed`)
 }
 
-function addScript(packageJson: PackageJson, name: string, value: string, notes: string[]): string | undefined {
-  packageJson.scripts ??= {}
+function planScript(
+  scripts: Record<string, string>,
+  updates: Record<string, string>,
+  name: string,
+  value: string,
+  notes: string[]
+): string | undefined {
   const fallback = `agent:${name}`
   for (const candidate of [name, fallback]) {
-    const current = packageJson.scripts[candidate]
+    const current = scripts[candidate]
     if (current === value) return candidate
     if (current === undefined) {
       notes.push(`${candidate === name ? '' : `preserve ${name}; `}add package script ${candidate} -> ${value}`)
@@ -164,7 +168,7 @@ function addScript(packageJson: PackageJson, name: string, value: string, notes:
     } else {
       continue
     }
-    packageJson.scripts[candidate] = value
+    updates[candidate] = value
     return candidate
   }
 
@@ -178,7 +182,7 @@ function updateAgentInstructions(
   changes: FileChange[],
   notes: string[]
 ): void {
-  const testInstruction = test ? ` Run relevant tests. Use \`${test}\` for broad or shared changes.` : ''
+  const testInstruction = test ? ` For broad or shared changes, also run \`${test}\`.` : ''
   const block = `${AGENT_START}
 
 ## Agent checks
@@ -243,39 +247,35 @@ export async function initialize(cwd: string, dryRun: boolean): Promise<CommandR
     assertInitBoundary(cwd, packageJson)
     const { dependencies, migrationAdvice } = projectTools(cwd, packageJson)
     const preset = detectPreset(cwd, dependencies, Boolean(packageJson.jest))
-    const typecheck = packageJson.scripts?.typecheck
+    const scripts = packageJson.scripts ?? {}
+    const typecheck = scripts.typecheck
       ? `${manager} run typecheck`
       : dependencies.typescript && (existsSync(join(cwd, 'tsconfig.json')) || existsSync(join(cwd, 'jsconfig.json')))
         ? 'local TypeScript'
         : undefined
-    const scripts = desiredScripts(Boolean(typecheck))
     notes.push(
       `${dryRun ? 'init dry-run' : 'init'}: ${packageJson.name ?? basename(cwd)} (${cwd})`,
       `package manager: ${manager}`,
       `detected: ${preset.environment}, framework: ${preset.framework}, tests: ${preset.testRunner}, typecheck: ${typecheck ?? 'off'}`
     )
 
-    const original = JSON.stringify(packageJson)
     const install = packageJson.devDependencies?.[PACKAGE_NAME] !== PACKAGE_VERSION
     const args = packageManagerAddArgs(manager, `${PACKAGE_NAME}@${PACKAGE_VERSION}`)
     const command = `${manager} ${args.join(' ')}`
-    if (install) {
-      notes.push(`install ${PACKAGE_NAME}@${PACKAGE_VERSION} as an exact dev dependency (${command})`)
-      packageJson.devDependencies ??= {}
-      packageJson.devDependencies[PACKAGE_NAME] = PACKAGE_VERSION
-    }
+    if (install) notes.push(`install ${PACKAGE_NAME}@${PACKAGE_VERSION} as an exact dev dependency (${command})`)
     const moveDependency = packageJson.dependencies?.[PACKAGE_NAME] !== undefined
     if (moveDependency) notes.push(`remove ${PACKAGE_NAME} from production dependencies`)
 
+    const scriptUpdates: Record<string, string> = {}
     const invocations: Record<string, string> = {}
     const runner = manager === 'npm' ? 'npx --no-install' : manager === 'bun' ? 'bunx' : `${manager} exec`
-    for (const [name, value] of Object.entries(scripts)) {
-      const script = addScript(packageJson, name, value, notes)
+    for (const [name, value] of Object.entries(desiredScripts(Boolean(typecheck)))) {
+      const script = planScript(scripts, scriptUpdates, name, value, notes)
       if (name !== 'check' && name !== 'fix' && name !== 'deadcode') continue
       invocations[name] = script ? `${manager} run ${script}` : `${runner} ${value}`
       if (name === 'fix') invocations.fix += script && manager === 'npm' ? ' -- --changed' : ' --changed'
     }
-    if (usableTestScript(packageJson.scripts?.test)) invocations.test = `${manager} run test`
+    if (usableTestScript(scripts.test)) invocations.test = `${manager} run test`
 
     for (file of [...OXLINT_CONFIG_NAMES, ...OXFMT_CONFIG_NAMES, '.gitattributes', 'AGENTS.md', 'CLAUDE.md']) {
       const stat = statSync(join(cwd, file), { throwIfNoEntry: false })
@@ -290,7 +290,8 @@ export async function initialize(cwd: string, dryRun: boolean): Promise<CommandR
 
     if (migrationAdvice) notes.push(migrationAdvice)
 
-    const updateManifest = moveDependency || JSON.stringify(packageJson) !== original
+    const updateScripts = Object.keys(scriptUpdates).length > 0
+    const updateManifest = install || moveDependency || updateScripts
     file = 'package.json'
     if (updateManifest) accessSync(join(cwd, file), constants.W_OK)
     if (changes.length || install) accessSync(cwd, constants.W_OK)
@@ -301,7 +302,7 @@ export async function initialize(cwd: string, dryRun: boolean): Promise<CommandR
     if (!updateManifest && !changes.length) notes.push('no changes')
     if (dryRun) return { exitCode: 0, findings: [], notes }
 
-    if (install && process.env.AGENT_LINT_SKIP_INSTALL !== '1') {
+    if (install) {
       const result = await runProcess(manager, args, cwd)
       if (result.exitCode !== 0) {
         const reason =
@@ -310,16 +311,19 @@ export async function initialize(cwd: string, dryRun: boolean): Promise<CommandR
       }
       completed.push(`${manager} install`)
       // Keep metadata written by the package manager, including its version and dependency choices.
-      const installed = readPackageJson(cwd)
-      if (installed.devDependencies?.[PACKAGE_NAME] !== PACKAGE_VERSION)
+      packageJson = readPackageJson(cwd)
+      if (packageJson.devDependencies?.[PACKAGE_NAME] !== PACKAGE_VERSION)
         throw new Error(`${manager} did not install ${PACKAGE_NAME}@${PACKAGE_VERSION} as an exact dev dependency.`)
-      packageJson = { ...installed, scripts: { ...installed.scripts, ...packageJson.scripts } }
     }
-    if (updateManifest) {
-      if (packageJson.dependencies?.[PACKAGE_NAME] !== undefined) {
-        delete packageJson.dependencies[PACKAGE_NAME]
-        if (!Object.keys(packageJson.dependencies).length) delete packageJson.dependencies
-      }
+    // The package manager may have already made the only required change.
+    const production = packageJson.dependencies
+    const removeDependency = production?.[PACKAGE_NAME] !== undefined
+    if (removeDependency) {
+      delete production[PACKAGE_NAME]
+      if (!Object.keys(production).length) delete packageJson.dependencies
+    }
+    if (updateScripts) packageJson.scripts = { ...packageJson.scripts, ...scriptUpdates }
+    if (updateScripts || removeDependency) {
       const { format } = await import('oxfmt')
       const formatted = await format(file, JSON.stringify(packageJson), createOxfmtConfig({ tailwind: false }))
       if (formatted.errors.length) throw new Error(formatted.errors[0]?.message)

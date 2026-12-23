@@ -9,6 +9,8 @@ export interface OxlintPresetOptions {
   environment?: AgentLintEnvironment
   framework?: AgentLintFramework
   testRunner?: AgentLintTestRunner
+  /** Enable Oxlint's type-aware rules with a backend installed in the consuming project. */
+  typeAware?: boolean
   ignores?: string[]
   rules?: DummyRuleMap
   overrides?: OxlintOverride[]

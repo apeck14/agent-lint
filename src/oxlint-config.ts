@@ -59,15 +59,6 @@ const BASE_RULES: DummyRuleMap = {
   ],
   'typescript/no-explicit-any': 'error',
   'typescript/no-non-null-assertion': 'error',
-  'typescript/no-unused-vars': [
-    'error',
-    {
-      args: 'after-used',
-      argsIgnorePattern: '^_',
-      caughtErrorsIgnorePattern: '^_',
-      varsIgnorePattern: '^_'
-    }
-  ],
   'unicorn/no-abusive-eslint-disable': 'error',
   'unicorn/no-useless-fallback-in-spread': 'off',
   'unicorn/no-useless-spread': 'off',
@@ -163,10 +154,7 @@ function builtInOverrides(options: OxlintPresetOptions): OxlintOverride[] {
   const overrides: OxlintOverride[] = [
     {
       files: ['**/*.{ts,tsx,mts,cts}'],
-      rules: {
-        'no-undef': 'off',
-        'no-unused-vars': 'off'
-      }
+      rules: { 'no-undef': 'off' }
     },
     {
       files: [...TEST_FILES, ...CONFIG_FILES],
@@ -221,7 +209,8 @@ export function createOxlintConfig(options: OxlintPresetOptions = {}): OxlintCon
     ignorePatterns: [...COMMON_IGNORE_PATTERNS, ...(options.ignores ?? [])],
     options: {
       denyWarnings: true,
-      reportUnusedDisableDirectives: 'error'
+      reportUnusedDisableDirectives: 'error',
+      ...(options.typeAware ? { typeAware: true } : {})
     },
     overrides: [...builtInOverrides(options), ...(options.overrides ?? [])],
     plugins: plugins(options),
