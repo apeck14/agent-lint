@@ -160,11 +160,9 @@ export function parseOxfmt(result: RunResult, cwd: string, write: boolean): Comm
   return result.exitCode === 1 ? differences : mergeResults([differences, executionFailure('oxfmt', cwd, result)])
 }
 
-// Knip doesn't see the backend loaded by our bundled Oxlint. Only probe when
-// it actually reports the root dependency, and keep the finding on config errors.
-async function usesTypeAwareLinting(cwd: string): Promise<boolean> {
+export async function usesTypeAwareLinting(cwd: string, printed?: RunResult): Promise<boolean> {
   try {
-    const result = await runNodePackageBin('oxlint', ['--print-config'], cwd)
+    const result = printed ?? (await runNodePackageBin('oxlint', ['--print-config'], cwd))
     if (result.exitCode !== 0) return false
     const config = parseOxlintJson<{ options?: { typeAware?: boolean } }>(result.stdout)
     return config.options?.typeAware === true
@@ -186,6 +184,7 @@ async function knipFindings(issues: JSONReport['issues'], cwd: string): Promise<
         const detail: JSONReportItem | undefined = grouped ? entry[0] : entry
         if (!detail) continue
         const name = grouped ? entry.map((item) => item.name).join(', ') : entry.name
+        // Knip doesn't see the backend loaded by our bundled Oxlint.
         if (rootDependency && name === 'oxlint-tsgolint' && (await usesTypeAwareLinting(cwd))) continue
         findings.push({
           column: detail.col ?? 1,

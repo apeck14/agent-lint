@@ -132,7 +132,12 @@ try {
   const unavailable = agentLint('lint', 'src/save.ts', '--format', 'json')
   assert.equal(unavailable.status, 2, unavailable.stdout)
   assert.match(jsonResult(unavailable).findings[0].message, /oxlint-tsgolint/)
+  const missingBackend = agentLint('doctor', '--format', 'json')
+  assert.equal(missingBackend.status, 1, missingBackend.stdout)
+  assert.match(jsonResult(missingBackend).findings[0].message, /oxlint-tsgolint/)
   addDevDependency('oxlint-tsgolint@7.1.2000')
+  const ready = agentLint('doctor')
+  assert.equal(ready.status, 0, ready.stderr || ready.stdout)
   const typed = agentLint('check', 'src/save.ts', '--typecheck', '--format', 'json')
   assert.equal(typed.status, 1, typed.stderr || typed.stdout)
   assert.deepEqual(

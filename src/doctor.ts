@@ -5,9 +5,9 @@ import { join } from 'node:path'
 import type { CommandResult, Finding } from './cli-types.js'
 import { OXFMT_CONFIG_NAMES, OXLINT_CONFIG_NAMES } from './config-files.js'
 import { PACKAGE_NAME } from './package-metadata.js'
-import { probeTool, runProcess, TOOL_NAMES } from './process.js'
+import { probeTool, runNodePackageBin, runProcess, TOOL_NAMES } from './process.js'
 import { agentLintDependency, detectPackageManager, projectDependencies, readPackageJson } from './project.js'
-import { configError, toolStartupMessage } from './tool-results.js'
+import { configError, parseOxlint, toolStartupMessage, usesTypeAwareLinting } from './tool-results.js'
 import { prepareTypecheck } from './typecheck.js'
 
 function finding(cwd: string, rule: string, message: string, file = 'package.json'): Finding {
@@ -77,6 +77,22 @@ export async function runDoctor(cwd: string): Promise<CommandResult> {
         const problem = configError(name, cwd, result, config)
         if (problem) findings.push(finding(cwd, 'config-invalid', problem.message, problem.file))
         else findings.push(finding(cwd, 'binary', toolStartupMessage(name)))
+      } else if (name === 'oxlint' && config && (await usesTypeAwareLinting(cwd, result))) {
+        // --print-config never starts the backend. Lint only our empty types module.
+        const args = [
+          '--format',
+          'json',
+          '--config',
+          config,
+          '--disable-nested-config',
+          '--no-ignore',
+          '--',
+          join(import.meta.dirname, 'cli-types.js')
+        ]
+        const probe = parseOxlint(await runNodePackageBin(name, args, cwd), cwd)
+        if (probe.exitCode === 2) {
+          findings.push(finding(cwd, 'binary', probe.findings[0]?.message ?? toolStartupMessage(name)))
+        }
       }
     } catch {
       findings.push(finding(cwd, 'binary', toolStartupMessage(name)))
