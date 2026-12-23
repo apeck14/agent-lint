@@ -21,8 +21,9 @@ Remove `--dry-run` to apply. `init` adds missing Oxlint and Oxfmt configs and th
 It requests an exact dev dependency only when absent. **Upgrade existing installs through your package manager.**
 
 - Compare existing rules and ignores before retiring old tools. Verify framework and test settings in workspaces.
-- To phase in a rule, use `createOxlintConfig({ rules: { 'typescript/no-explicit-any': 'warn' } })`.
-  Warnings pass unless Oxlint's `options.denyWarnings` or `options.maxWarnings` makes them fail.
+- Unused disable comments warn because ESLint may still need them. To phase in other rules, use
+  `createOxlintConfig({ rules: { 'typescript/no-explicit-any': 'warn' } })`. Warnings pass unless
+  Oxlint's `options.denyWarnings` or `options.maxWarnings` makes them fail.
 - Check for newly included source paths. Directories named `build`, `coverage`, `dist`, `out`, `output` and `vendor`
   are skipped at the root and directly inside `apps/*` and `packages/*`. Use `ignores` in both factories for other
   generated paths or to restore source, for example `ignores: ['!coverage/**']`.
@@ -34,6 +35,10 @@ Oxfmt expects LF by default. Check your Git checkout policy before a repository-
 
 > Check edited files together with `agent-lint check <paths>`. Only run `agent-lint fix <paths>` where needed,
 > then recheck. Finish with the full check script and relevant tests.
+
+Strict equality is required except against literal `null`. Use `value != null` to check for presence or
+`value ?? fallback` to supply a default. Both preserve `0`, `false` and `''`. Use strict checks to distinguish
+`null` from `undefined`.
 
 `fix --changed` rewrites **whole files** with staged, unstaged or untracked edits. For a narrower selection,
 pass paths or quoted globs such as `"src/**/*.{ts,tsx}"`. Route segments like `[id]` are literal.
@@ -58,6 +63,9 @@ Paths and Git filters only narrow linting and formatting. For project references
 For [type-aware lint rules](https://oxc.rs/docs/guide/usage/linter/type-aware) such as
 `typescript/no-floating-promises`, install `oxlint-tsgolint@7.1.2000` as a root dev dependency and add
 `typeAware: true` to your existing `createOxlintConfig` options. Keep `--typecheck` for compiler errors.
+
+To review redundant guards in strict projects, try `rules: { 'typescript/no-unnecessary-condition': 'warn' }`.
+Without `noUncheckedIndexedAccess`, this can flag necessary checks on missing array or dictionary entries.
 
 ## CI and automation
 

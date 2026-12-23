@@ -13,7 +13,7 @@ const TEST_FILES = [
 const CONFIG_FILES = ['**/*.config.{js,mjs,cjs,ts,mts,cts}', '**/scripts/**', '**/generated/**', '**/*.generated.*']
 
 const BASE_RULES: DummyRuleMap = {
-  eqeqeq: 'error',
+  eqeqeq: ['error', 'always', { null: 'ignore' }],
   'no-debugger': 'error',
   'no-empty': 'error',
   'no-eval': 'error',
@@ -62,7 +62,6 @@ const BASE_RULES: DummyRuleMap = {
   'unicorn/no-abusive-eslint-disable': 'error',
   'unicorn/no-useless-fallback-in-spread': 'off',
   'unicorn/no-useless-spread': 'off',
-  'unicorn/prefer-node-protocol': 'error',
   'unicorn/prefer-string-starts-ends-with': 'off'
 }
 
@@ -208,7 +207,8 @@ export function createOxlintConfig(options: OxlintPresetOptions = {}): OxlintCon
     env: environments(options.environment ?? 'node'),
     ignorePatterns: [...COMMON_IGNORE_PATTERNS, ...(options.ignores ?? [])],
     options: {
-      reportUnusedDisableDirectives: 'error',
+      // ESLint can still need a suppression that Oxlint considers unused.
+      reportUnusedDisableDirectives: 'warn',
       ...(options.typeAware ? { typeAware: true } : {})
     },
     overrides: [...builtInOverrides(options), ...(options.overrides ?? [])],

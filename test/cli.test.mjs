@@ -101,25 +101,58 @@ test('Svelte formatting stays opt-in and native formatting is idempotent', (t) =
   assert.equal(clean.status, 0, clean.stderr || clean.stdout)
 })
 
-test('lint reports stale directives and preserves suppressions still in use', (t) => {
+test('unused directives warn and fixes preserve ESLint and active Oxlint suppressions', (t) => {
   const directory = createProject(t)
   const directive = '// oxlint-disable-next-line no-debugger\n'
   const source = `export const ready = true\n${directive}debugger\n`
+  const legacy = "// eslint-disable-next-line no-console\nconsole.log('ready')\n"
   write(directory, 'src/index.ts', directive + source)
-  write(directory, 'src/stale.js', '/* eslint-disable no-console */\nexport const ready = true\n')
+  write(directory, 'src/legacy.js', legacy)
   const lint = run(directory, ['lint', 'src', '--format', 'json'])
-  assert.equal(lint.status, 1, lint.stdout)
+  assert.equal(lint.status, 0, lint.stdout)
   assert.deepEqual(
-    jsonResult(lint).findings.map(({ file, rule }) => [file, rule]),
+    jsonResult(lint).findings.map(({ file, rule, severity }) => [file, rule, severity]),
     [
-      ['src/index.ts', 'oxlint/unused-disable'],
-      ['src/stale.js', 'oxlint/unused-disable']
+      ['src/index.ts', 'oxlint/unused-disable', 'warning'],
+      ['src/legacy.js', 'oxlint/unused-disable', 'warning']
     ]
   )
 
-  const result = run(directory, ['lint', 'src/index.ts', '--fix'])
+  const result = run(directory, ['lint', 'src', '--fix'])
   assert.equal(result.status, 0, result.stderr || result.stdout)
   assert.equal(read(directory, 'src/index.ts'), source)
+  assert.equal(read(directory, 'src/legacy.js'), legacy)
+})
+
+test('only literal null comparisons are exempt from strict equality', (t) => {
+  const directory = createProject(t)
+  const source =
+    [
+      'export const present = (v: unknown) => v != null',
+      'export const missing = (v: unknown) => v == null',
+      'export const cleared = (v: unknown) => v === null',
+      'export const loose = (v: unknown) => v == 0',
+      'export const ambiguous = (v: unknown) => v != undefined'
+    ].join('\n') + '\n'
+  write(directory, 'src/check.ts', source)
+  const result = run(directory, ['lint', '--fix', 'src', '--format', 'json'])
+  assert.equal(result.status, 1, result.stdout)
+  assert.deepEqual(
+    jsonResult(result).findings.map(({ line, rule }) => [line, rule]),
+    [
+      [4, 'eslint/eqeqeq'],
+      [5, 'eslint/eqeqeq']
+    ]
+  )
+  assert.equal(read(directory, 'src/check.ts'), source)
+})
+
+test('fix preserves CommonJS built-in mocks that a node: prefix would bypass', (t) => {
+  const directory = createProject(t)
+  write(directory, 'mock.cjs', "require.cache.fs = { exports: { mocked: true } }\nconsole.log(require('fs').mocked)\n")
+  const result = run(directory, ['fix', 'mock.cjs'])
+  assert.equal(result.status, 0, result.stdout)
+  assert.equal(execFileSync(process.execPath, ['mock.cjs'], { cwd: directory, encoding: 'utf8' }).trim(), 'true')
 })
 
 test('lint --fix and fix report ambiguous expressions without changing their meaning', (t) => {
