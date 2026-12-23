@@ -92,26 +92,29 @@ function resolveTypeScript(cwd: string, forScript: boolean): Compiler | undefine
   }
 }
 
-function referencedScripts(script: string, scripts: Record<string, string>): string[] {
-  const references = new Set<string>()
-  const matcher = /\b(?:bun|npm|pnpm|yarn)\s+(?:run(?:-script)?\s+)?([\w:-]+)/g
-  for (const match of script.matchAll(matcher)) {
-    const name = match[1]
-    if (name && scripts[name]) references.add(name)
-  }
-  return [...references]
-}
-
-function recursiveTypecheck(scripts: Record<string, string>, name = 'typecheck', active = new Set<string>()): boolean {
+function recursiveTypecheck(
+  scripts: Record<string, string>,
+  manager: string,
+  name = 'typecheck',
+  active = new Set<string>()
+): boolean {
   if (active.has(name)) return true
-  const script = scripts[name]
-  if (!script) return false
-  // A checkout named agent-lint can occur in an absolute path to any other tool.
-  if (/\bagent-lint(?:\.cmd|[/\\]dist[/\\]cli\.js)?(?=$|[\s"'@;&|()<>])/.test(script)) return true
+  if (!scripts[name]) return false
 
-  const next = new Set(active)
-  next.add(name)
-  return referencedScripts(script, scripts).some((reference) => recursiveTypecheck(scripts, reference, next))
+  const steps = manager === 'npm' ? [`pre${name}`, name, `post${name}`] : [name]
+  const next = new Set(active).add(name)
+  for (const step of steps) {
+    const script = scripts[step]
+    if (!script) continue
+    // Lint-only steps are safe, including when run from a typecheck hook.
+    if (/\bagent-lint(?:\.cmd|[/\\]dist[/\\]cli\.js|@[\w.-]+)?["']?\s+check\b[^;&|]*\s--typecheck\b/.test(script))
+      return true
+    const matcher = /\b(bun|npm|pnpm|yarn)\s+(?:run(?:-script)?\s+)?([\w:-]+)/g
+    for (const [, runner, reference] of script.matchAll(matcher)) {
+      if (runner && reference && recursiveTypecheck(scripts, runner, reference, next)) return true
+    }
+  }
+  return false
 }
 
 export async function prepareTypecheck(
@@ -123,14 +126,14 @@ export async function prepareTypecheck(
   const config = ['tsconfig.json', 'jsconfig.json'].find((name) => existsSync(join(cwd, name)))
   let manager: PackageManager | undefined
   if (scripts?.typecheck) {
-    if (recursiveTypecheck(scripts)) {
+    manager = detectPackageManager(cwd, packageJson)
+    if ((!doctorNotes && process.env.AGENT_LINT_TYPECHECK_CWD === cwd) || recursiveTypecheck(scripts, manager)) {
       return typecheckFailure(
         cwd,
         'typescript/recursive-script',
         'The typecheck script would recurse directly or through another package script'
       )
     }
-    manager = detectPackageManager(cwd, packageJson)
     // Only bypass the package manager for plain root checks, including doctor's suggested fix.
     if (
       !/^tsc --noEmit(?: --pretty false)?(?: --noCheck false)?$/.test(scripts.typecheck.trim()) ||
@@ -189,7 +192,11 @@ export async function prepareTypecheck(
 export async function runTypecheck(cwd: string): Promise<CommandResult> {
   const prepared = await prepareTypecheck(cwd, readPackageJson(cwd))
   if ('findings' in prepared) return prepared
-  if ('manager' in prepared) return parseOutput(await runProcess(prepared.manager, ['run', 'typecheck'], cwd), cwd)
+  if ('manager' in prepared) {
+    // Wrappers and forwarded flags can re-enter the CLI without appearing in package.json.
+    const result = await runProcess(prepared.manager, ['run', 'typecheck'], cwd, { AGENT_LINT_TYPECHECK_CWD: cwd })
+    return parseOutput(result, cwd)
+  }
   const { binary, config, supportsNoCheck } = prepared
   const args = [binary, '--noEmit', '--pretty', 'false', '-p', config]
   if (supportsNoCheck) args.push('--noCheck', 'false')

@@ -400,6 +400,39 @@ test('typecheck prefers the project script over a config and rejects recursion',
   assert.match(jsonResult(indirectFailure).findings[0].rule, /recursive-script/)
 })
 
+test('typecheck permits a lint step but detects npm hooks that call back into typechecking', (t) => {
+  const scripts = { typecheck: 'npm run lint && tsc --noEmit', lint: 'agent-lint lint src' }
+  const directory = createProject(t, { packageJson: { scripts } })
+  write(directory, `node_modules/${PACKAGE_NAME}/index.js`, 'module.exports = {}\n')
+  const doctor = () => run(directory, ['doctor', '--format', 'json'])
+  const valid = doctor()
+  assert.equal(valid.status, 0, valid.stdout)
+
+  scripts.pretypecheck = 'npm run check'
+  scripts.check = 'agent-lint check --typecheck'
+  write(directory, 'package.json', JSON.stringify({ scripts }))
+  const loop = doctor()
+  assert.equal(loop.status, 1, loop.stdout)
+  assert.equal(jsonResult(loop).findings[0].rule, 'typescript/recursive-script')
+})
+
+test('a wrapper cannot start the same project typecheck a second time', (t) => {
+  const directory = createProject(t, { packageJson: { scripts: { typecheck: 'node wrapper.mjs' } } })
+  write(directory, 'src/index.ts', 'export const value = true\n')
+  write(
+    directory,
+    'wrapper.mjs',
+    `import { writeFileSync } from 'node:fs'
+writeFileSync('started', '', { flag: 'wx' })
+process.argv.push('check', 'src', '--typecheck')
+await import('${new URL('../dist/cli.js', import.meta.url)}')
+`
+  )
+  const result = run(directory, typecheckArgs)
+  assert.equal(result.status, 2, result.stdout)
+  assert.match(jsonResult(result).findings[0].message, /recursive-script/)
+})
+
 test('direct typecheck uses the full jsconfig project even with a narrower lint path', (t) => {
   const directory = createProject(t)
   write(directory, 'jsconfig.json', '{"compilerOptions":{"checkJs":true,"noCheck":true},"include":["src"]}\n')

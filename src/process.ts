@@ -8,7 +8,7 @@ const fromPackage = createRequire(import.meta.url)
 export const TOOL_NAMES = ['oxlint', 'oxfmt', 'knip'] as const
 type ToolName = (typeof TOOL_NAMES)[number]
 
-export function runProcess(command: string, args: string[], cwd: string): Promise<RunResult> {
+export function runProcess(command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<RunResult> {
   return new Promise((resolve) => {
     const isWindowsCommand = process.platform === 'win32' && /^(?:npm|pnpm|yarn)$/.test(command)
     const executable = isWindowsCommand ? (process.env.ComSpec ?? 'cmd.exe') : command
@@ -17,6 +17,7 @@ export function runProcess(command: string, args: string[], cwd: string): Promis
       cwd,
       env: {
         ...process.env,
+        ...env,
         FORCE_COLOR: '0',
         NO_COLOR: '1'
       },
