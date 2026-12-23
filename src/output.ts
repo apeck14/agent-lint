@@ -47,12 +47,14 @@ function selectFindings(findings: Finding[], limit: number): Finding[] {
     rules.add(finding.rule)
   }
 
-  // Never hide a failed check. Reserve the next slot for the compiler.
+  // Never hide a failed check. Reserve the next slot for a compiler error.
   for (const finding of findings) {
     if (finding.blocking) take(finding)
   }
-  const compiler = findings.find((finding) => finding.tool === 'typescript' && !finding.blocking)
-  if (compiler && selected.size < limit) take(compiler)
+  const compilerError = findings.find(
+    (finding) => finding.tool === 'typescript' && finding.severity === 'error' && !finding.blocking
+  )
+  if (compilerError && selected.size < limit) take(compilerError)
 
   // Prefer locations that introduce both a new file and a new rule, then either one.
   for (const finding of findings) {

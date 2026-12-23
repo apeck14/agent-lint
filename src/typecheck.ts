@@ -44,8 +44,10 @@ function parseOutput(result: RunResult, cwd: string, config = 'tsconfig.json'): 
     }
 
     const file = match[1] ?? config
+    const configError =
+      match[4] === 'error' && (!match[1] || /(?:^|[/\\])(?:ts|js)config(?:\.[^/\\]+)?\.json$/i.test(file))
     current = {
-      ...(!match[1] || /(?:^|[/\\])(?:ts|js)config(?:\.[^/\\]+)?\.json$/i.test(file) ? { blocking: true } : {}),
+      ...(configError ? { blocking: true } : {}),
       column: Number(match[3] ?? 1),
       file: isAbsolute(file) ? file : join(cwd, file),
       line: Number(match[2] ?? 1),

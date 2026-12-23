@@ -292,6 +292,24 @@ test('project references require a typecheck script only when the root has no in
   assert.equal(existsSync(join(directory, 'src/App.js')), false)
 })
 
+test('a typecheck script warning cannot take the last slot from a compiler error', (t) => {
+  const directory = createProject(t, { packageJson: { scripts: { typecheck: 'node typecheck.cjs' } } })
+  write(directory, 'src/index.ts', 'export const ready = true\n')
+  write(
+    directory,
+    'typecheck.cjs',
+    `console.log('tsconfig.json(1,1): warning TS5101: Deprecated option')
+console.log('src/a.ts(1,1): warning TS1234: Warning')
+console.log('src/b.ts(2,3): error TS2322: Type mismatch')
+process.exitCode = 1\n`
+  )
+  const result = run(directory, [...typecheckArgs, '--max-diagnostics', '1'])
+  assert.deepEqual(
+    jsonResult(result).findings.map(({ rule }) => rule),
+    ['TS2322']
+  )
+})
+
 test('failed typecheck scripts without compiler diagnostics report one execution error', (t) => {
   const directory = createProject(t, { packageJson: { scripts: { typecheck: 'node typecheck.cjs' } } })
   write(directory, 'src/index.ts', 'export const ready = true\n')
