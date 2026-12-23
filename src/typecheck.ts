@@ -130,9 +130,9 @@ export async function prepareTypecheck(
       )
     }
     manager = detectPackageManager(cwd, packageJson)
-    // Only skip a package-manager launch for the two plain root compiler commands.
+    // Only bypass the package manager for plain root checks, including doctor's suggested fix.
     if (
-      !/^tsc --noEmit(?: --pretty false)?$/.test(scripts.typecheck.trim()) ||
+      !/^tsc --noEmit(?: --pretty false)?(?: --noCheck false)?$/.test(scripts.typecheck.trim()) ||
       scripts.pretypecheck ||
       scripts.posttypecheck ||
       config !== 'tsconfig.json' ||
@@ -156,7 +156,8 @@ export async function prepareTypecheck(
   }
 
   // Resolve JSONC and inherited options with the project's compiler, off the normal check path.
-  if ((doctorNotes && manager) || readFileSync(join(cwd, config), 'utf8').includes('references')) {
+  const inspectScript = doctorNotes && manager && !scripts?.typecheck?.includes('--noCheck')
+  if (inspectScript || readFileSync(join(cwd, config), 'utf8').includes('references')) {
     const result = await runProcess(process.execPath, [binary, '--showConfig', '--pretty', 'false', '-p', config], cwd)
     if (result.exitCode !== 0) return parseOutput(result, cwd, config)
     const { references, files, compilerOptions } = JSON.parse(result.stdout) as {
@@ -164,9 +165,9 @@ export async function prepareTypecheck(
       files?: string[]
       compilerOptions?: { noCheck?: boolean }
     }
-    if (manager && compilerOptions?.noCheck) {
-      doctorNotes?.push(
-        `advice: ${manager} run typecheck skips type errors because noCheck is enabled. Add --noCheck false to the script or use agent-lint check --typecheck.`
+    if (inspectScript && compilerOptions?.noCheck) {
+      doctorNotes.push(
+        `advice: ${manager} run typecheck skips type errors because noCheck is enabled. Append --noCheck false to the script or use agent-lint check --typecheck.`
       )
     }
     if (references?.length && !files?.length) {

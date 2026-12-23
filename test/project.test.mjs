@@ -256,11 +256,20 @@ test('plain typecheck scripts skip the package manager and override inherited no
   write(directory, 'base.json', '{"compilerOptions":{"noCheck":true}}\n')
   write(directory, 'tsconfig.json', '{"extends":"./base.json","include":["src"]}\n')
   write(directory, 'src/index.ts', 'export const value: string = 1\n')
-  const result = run(directory, typecheckArgs, { env: { PATH: directory } })
-  assert.equal(result.status, 1, result.stdout)
-  assert.equal(jsonResult(result).findings[0].rule, 'TS2322')
-  const doctor = jsonResult(run(directory, ['doctor', '--format', 'json']))
-  assert.match(doctor.notes.join('\n'), /npm run typecheck.*--noCheck false/)
+  const check = () => {
+    const result = run(directory, typecheckArgs, { env: { PATH: directory } })
+    assert.equal(result.status, 1, result.stdout)
+    assert.equal(jsonResult(result).findings[0].rule, 'TS2322')
+  }
+  const advice = () => jsonResult(run(directory, ['doctor', '--format', 'json'])).notes.join('\n')
+  check()
+  assert.match(advice(), /npm run typecheck.*--noCheck false/)
+
+  const manifest = JSON.parse(read(directory, 'package.json'))
+  manifest.scripts.typecheck += ' --noCheck false'
+  write(directory, 'package.json', JSON.stringify(manifest))
+  check()
+  assert.doesNotMatch(advice(), /noCheck/)
 })
 
 test('a plain compiler command with a pretypecheck hook still runs through the package manager', (t) => {

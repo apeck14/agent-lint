@@ -37,8 +37,9 @@ Svelte formatting is opt-in via `format: { svelte: true }`.
 ## TypeScript
 
 `check --typecheck` runs your project's custom `typecheck` script through its package manager.
-For plain `tsc --noEmit` (optionally with `--pretty false`) without hooks, it runs declared local
-TypeScript **5.6+** directly against the root `tsconfig.json`. With no script it also supports `jsconfig.json`.
+For plain `tsc --noEmit` without hooks, it runs declared local TypeScript **5.6+** directly against
+the root `tsconfig.json`. Appending `--pretty false` or `--noCheck false` keeps this shortcut.
+With no script it also supports `jsconfig.json`.
 Direct checks override `noCheck` and disable emit. Run `doctor` to spot a standalone script that skips type errors.
 
 Paths and Git filters only narrow linting and formatting. For project references, provide a root
