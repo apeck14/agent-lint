@@ -1,17 +1,16 @@
 export const COMMON_IGNORE_PATTERNS = [
   // Dependencies and package-manager state.
   '**/node_modules/**',
-  '**/vendor/**',
   '**/.pnpm-store/**',
   '**/.yarn/cache/**',
   '**/.yarn/unplugged/**',
   '**/.pnp.*',
 
-  // Build and framework output.
-  '**/dist/**',
-  '**/build/**',
-  '**/output/**',
-  '**/out/**',
+  // Restrict ambiguous directory names to the root and conventional workspace packages.
+  '{build,coverage,dist,out,output,vendor}/**',
+  '{apps,packages}/*/{build,coverage,dist,out,output,vendor}/**',
+
+  // Framework output.
   '**/.next/**',
   '**/.nuxt/**',
   '**/.output/**',
@@ -24,7 +23,6 @@ export const COMMON_IGNORE_PATTERNS = [
   '**/storybook-static/**',
 
   // Tool caches, deployment state, and test reports.
-  '**/coverage/**',
   '**/.nyc_output/**',
   '**/.cache/**',
   '**/.turbo/**',

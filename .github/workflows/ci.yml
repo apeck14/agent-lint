@@ -31,8 +31,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
-      - run: pnpm test
+      - run: pnpm verify
       - if: runner.os == 'macOS'
         run: pnpm test:package
 
@@ -55,10 +54,16 @@ jobs:
           tarball=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP")
           docker run --rm -i --user node -v "$RUNNER_TEMP/$tarball:/tmp/agent-lint.tgz:ro" node:24-bookworm-slim sh -eu <<'SH'
           cd "$(mktemp -d)"
-          echo '{"name":"consumer","private":true,"type":"module"}' > package.json
+          cat > package.json <<'JSON'
+          {
+            "name": "consumer",
+            "private": true,
+            "type": "module"
+          }
+          JSON
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev /tmp/agent-lint.tgz
           npm ci --ignore-scripts --no-audit --no-fund
-          AGENT_LINT_SKIP_INSTALL=1 ./node_modules/.bin/agent-lint init
+          ./node_modules/.bin/agent-lint init
           ./node_modules/.bin/agent-lint doctor
           npm run check
           SH

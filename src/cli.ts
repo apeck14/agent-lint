@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import type { CommandResult, Finding, SharedOptions } from './cli-types.js'
 import { runDoctor } from './doctor.js'
 import { changedFiles } from './git-files.js'
 import { initialize } from './init.js'
-import { outputFormat, writeResult } from './output.js'
+import { writeResult } from './output.js'
 import { PACKAGE_VERSION } from './package-metadata.js'
 import { runNodePackageBin } from './process.js'
 import { mergeResults, parseKnip, parseOxfmt, parseOxlint } from './tool-results.js'
 import { runTypecheck } from './typecheck.js'
 
-const GLOB_SYNTAX = /[*?]|\[[^\]]+\]|\{[^}]+\}|^!|[!+@]\(/
+const DEFAULT_DIAGNOSTIC_LIMIT = 50
 const SHARED_FLAGS = new Set(['format', 'max-diagnostics', 'no-diagnostic-limit', 'help'])
 const COMMAND_FLAGS: Record<string, Set<string>> = {
   check: new Set(['changed', 'since', 'typecheck']),
@@ -37,9 +37,11 @@ Usage:
   agent-lint init [--dry-run]
   agent-lint doctor
 
+Paths: files, directories, or positive file globs (e.g. "src/**/*.ts"). No ! exclusions.
+
 Output:
   --format agent|human|json
-  --max-diagnostics <number>       Default: 50
+  --max-diagnostics <number>       Default: ${DEFAULT_DIAGNOSTIC_LIMIT}. Setup failures are always shown.
   --no-diagnostic-limit
 `
 
@@ -99,9 +101,12 @@ function parseCli(argv: string[]): CliOptions | 'help' | 'version' {
   if (command === 'format' && parsed.values.check && parsed.values.write)
     throw new Error('--check and --write are mutually exclusive')
 
-  const maxDiagnostics = Number(parsed.values['max-diagnostics'] ?? 50)
+  const maxDiagnostics = Number(parsed.values['max-diagnostics'] ?? DEFAULT_DIAGNOSTIC_LIMIT)
   if (!Number.isInteger(maxDiagnostics) || maxDiagnostics < 1)
     throw new Error('--max-diagnostics must be a positive integer')
+  const { format } = parsed.values
+  if (format !== undefined && format !== 'agent' && format !== 'human' && format !== 'json')
+    throw new Error(`Invalid output format: ${format}. Expected agent, human, or json.`)
 
   return {
     changed,
@@ -111,16 +116,43 @@ function parseCli(argv: string[]): CliOptions | 'help' | 'version' {
     help: parsed.values.help ?? false,
     paths: parsed.positionals,
     production: parsed.values.production ?? false,
-    shared: {
-      format: outputFormat(parsed.values.format),
-      formatExplicit: parsed.values.format !== undefined,
-      maxDiagnostics,
-      noDiagnosticLimit: parsed.values['no-diagnostic-limit'] ?? false
-    },
+    shared: { format, maxDiagnostics: parsed.values['no-diagnostic-limit'] ? Infinity : maxDiagnostics },
     ...(since ? { since } : {}),
     typecheck: parsed.values.typecheck ?? false,
     write: parsed.values.write ?? false
   }
+}
+
+// Oxlint accepts paths while Oxfmt also expands globs. Resolve the entire selection before either can write.
+async function explicitPaths(inputs: string[], cwd: string): Promise<string[]> {
+  if (!inputs.length) return ['.']
+  const paths = new Set<string>()
+  const patterns: string[] = []
+  for (const input of inputs) {
+    if (existsSync(input)) {
+      paths.add(input)
+      continue
+    }
+    if (input.startsWith('!')) {
+      throw new Error('Exclusions are unsupported. Pass only the paths to include or configure ignores.')
+    }
+    if (!/[*?]|\{[^}]*,[^}]*\}/.test(input)) throw new Error(`Path not found: ${JSON.stringify(input)}`)
+    patterns.push(input)
+  }
+  if (!patterns.length) return [...paths]
+
+  // Explicit files bypass the tools' Git ignores, so apply them during expansion.
+  const { createGitignore, GlobWalker } = await import('globster')
+  const walker = new GlobWalker()
+  const gitignore = createGitignore(cwd, { exclude: (_, name) => name === 'node_modules' || name === '.git' })
+  for (const input of patterns) {
+    // Keep framework route segments such as (shop)/[id] literal.
+    const pattern = input.replaceAll(sep, '/').replace(/[()[\]]/g, '\\$&')
+    const matches = await walker.glob([pattern], { cwd, gitignore, followSymbolicLinks: false })
+    if (!matches.size) throw new Error(`No files matched: ${JSON.stringify(input)}`)
+    for (const file of matches) paths.add(file)
+  }
+  return [...paths].sort()
 }
 
 async function selectedPaths(options: CliOptions, cwd: string): Promise<{ notes: string[]; paths: string[] }> {
@@ -133,12 +165,20 @@ async function selectedPaths(options: CliOptions, cwd: string): Promise<{ notes:
     }
     return { notes, paths }
   }
-  const missing = options.paths.find((path) => !existsSync(path) && !GLOB_SYNTAX.test(path))
-  if (missing !== undefined) throw new Error(`Path not found: ${JSON.stringify(missing)}`)
-  return { notes: [], paths: options.paths.length > 0 ? options.paths : ['.'] }
+  return { notes: [], paths: await explicitPaths(options.paths, cwd) }
 }
 
 async function lint(cwd: string, paths: string[], fix: boolean): Promise<CommandResult> {
+  // Oxlint skips ignored directories during traversal but misses their children passed as files.
+  const ignoreFile = join(cwd, '.eslintignore')
+  if (paths.some((path) => path !== '.') && existsSync(ignoreFile)) {
+    const { default: ignore } = await import('ignore')
+    const rules = ignore({ ignorecase: false }).add(readFileSync(ignoreFile, 'utf8'))
+    paths = paths.filter((path) => {
+      const file = relative(cwd, path)
+      return !ignore.isPathValid(file) || !rules.ignores(file)
+    })
+  }
   if (paths.length === 0) return { exitCode: 0, findings: [] }
   const args = ['--format', 'json', '--no-error-on-unmatched-pattern', ...(fix ? ['--fix'] : []), '--', ...paths]
   return parseOxlint(await runNodePackageBin('oxlint', args, cwd), cwd)
@@ -146,7 +186,9 @@ async function lint(cwd: string, paths: string[], fix: boolean): Promise<Command
 
 async function format(cwd: string, paths: string[], write: boolean): Promise<CommandResult> {
   if (paths.length === 0) return { exitCode: 0, findings: [] }
-  const args = [write ? '--write' : '--list-different', '--no-error-on-unmatched-pattern', '--', ...paths]
+  // Oxfmt treats a leading ! as an exclusion even after -- and can then format the entire project.
+  const inputs = paths.map((path) => (path.startsWith('!') ? './' + path : path))
+  const args = [write ? '--write' : '--list-different', '--no-error-on-unmatched-pattern', '--', ...inputs]
   return parseOxfmt(await runNodePackageBin('oxfmt', args, cwd), cwd, write)
 }
 
@@ -216,7 +258,7 @@ async function main(): Promise<void> {
     writeResult(
       'agent-lint',
       result,
-      { format: json ? 'json' : 'agent', formatExplicit: json, maxDiagnostics: 50, noDiagnosticLimit: false },
+      { format: json ? 'json' : undefined, maxDiagnostics: DEFAULT_DIAGNOSTIC_LIMIT },
       cwd
     )
     process.exitCode = result.exitCode

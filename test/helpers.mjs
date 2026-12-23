@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { PACKAGE_NAME, PACKAGE_VERSION } from '../dist/package-metadata.js'
+
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const cli = join(root, 'dist', 'cli.js')
 const packageEntry = pathToFileURL(join(root, 'dist', 'index.js')).href
@@ -22,6 +24,17 @@ export function write(directory, relativePath, content) {
 
 export function read(directory, relativePath) {
   return readFileSync(join(directory, relativePath), 'utf8')
+}
+
+export function createPinnedProject(t, options = {}) {
+  const directory = temporaryDirectory(t)
+  const manifest = {
+    name: 'fixture',
+    ...options,
+    devDependencies: { ...options.devDependencies, [PACKAGE_NAME]: PACKAGE_VERSION }
+  }
+  write(directory, 'package.json', JSON.stringify(manifest))
+  return directory
 }
 
 export function createProject(t, options = {}) {

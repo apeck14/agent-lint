@@ -1,8 +1,8 @@
-export type OutputFormat = 'agent' | 'human' | 'json'
-
 export interface Finding {
+  blocking?: true
   column: number
   file: string
+  help?: string
   line: number
   message: string
   rule: string
@@ -17,10 +17,8 @@ export interface CommandResult {
 }
 
 export interface SharedOptions {
-  format: OutputFormat
-  formatExplicit: boolean
+  format: 'agent' | 'human' | 'json' | undefined
   maxDiagnostics: number
-  noDiagnosticLimit: boolean
 }
 
 export interface RunResult {

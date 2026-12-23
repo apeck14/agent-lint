@@ -13,7 +13,7 @@ const TEST_FILES = [
 const CONFIG_FILES = ['**/*.config.{js,mjs,cjs,ts,mts,cts}', '**/scripts/**', '**/generated/**', '**/*.generated.*']
 
 const BASE_RULES: DummyRuleMap = {
-  eqeqeq: 'error',
+  eqeqeq: ['error', 'always', { null: 'ignore' }],
   'no-debugger': 'error',
   'no-empty': 'error',
   'no-eval': 'error',
@@ -59,19 +59,9 @@ const BASE_RULES: DummyRuleMap = {
   ],
   'typescript/no-explicit-any': 'error',
   'typescript/no-non-null-assertion': 'error',
-  'typescript/no-unused-vars': [
-    'error',
-    {
-      args: 'after-used',
-      argsIgnorePattern: '^_',
-      caughtErrorsIgnorePattern: '^_',
-      varsIgnorePattern: '^_'
-    }
-  ],
   'unicorn/no-abusive-eslint-disable': 'error',
   'unicorn/no-useless-fallback-in-spread': 'off',
   'unicorn/no-useless-spread': 'off',
-  'unicorn/prefer-node-protocol': 'error',
   'unicorn/prefer-string-starts-ends-with': 'off'
 }
 
@@ -163,10 +153,7 @@ function builtInOverrides(options: OxlintPresetOptions): OxlintOverride[] {
   const overrides: OxlintOverride[] = [
     {
       files: ['**/*.{ts,tsx,mts,cts}'],
-      rules: {
-        'no-undef': 'off',
-        'no-unused-vars': 'off'
-      }
+      rules: { 'no-undef': 'off' }
     },
     {
       files: [...TEST_FILES, ...CONFIG_FILES],
@@ -220,8 +207,9 @@ export function createOxlintConfig(options: OxlintPresetOptions = {}): OxlintCon
     env: environments(options.environment ?? 'node'),
     ignorePatterns: [...COMMON_IGNORE_PATTERNS, ...(options.ignores ?? [])],
     options: {
-      denyWarnings: true,
-      reportUnusedDisableDirectives: 'error'
+      // ESLint can still need a suppression that Oxlint considers unused.
+      reportUnusedDisableDirectives: 'warn',
+      ...(options.typeAware ? { typeAware: true } : {})
     },
     overrides: [...builtInOverrides(options), ...(options.overrides ?? [])],
     plugins: plugins(options),
