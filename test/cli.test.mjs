@@ -273,10 +273,19 @@ test('fix skips generated outputs, checks nested source and honors explicit re-i
   const directory = createProject(t, { oxlint: { ignores }, oxfmt: { ignores } })
   const generated = [
     'src/client.generated.ts',
+    'src/routes.gen.ts',
     'src/generated/schema.ts',
+    'src/__generated__/queries.ts',
+    'apps/web/next-env.d.ts',
     'output/page.ts',
     'apps/web/build/app.ts',
-    'packages/lib/dist/index.ts'
+    'packages/lib/dist/index.ts',
+    ...['.next', '.nuxt', '.svelte-kit', '.astro', '.react-router', '.vercel', '.netlify', '.wrangler'].map(
+      (dir) => `apps/web/${dir}/server.ts`
+    ),
+    ...['.turbo', '.nx', '.vite', '.parcel-cache', 'playwright-report', 'test-results'].map(
+      (dir) => `packages/lib/${dir}/data.js`
+    )
   ]
   const checked = ['src/output/renderer.ts', 'scripts/build/job.ts', 'src/coverage/index.ts', 'coverage/model.ts']
   const source = 'export let value=1;\n'
@@ -285,7 +294,7 @@ test('fix skips generated outputs, checks nested source and honors explicit re-i
   const result = run(directory, ['fix', ...checked, ...generated])
   assert.equal(result.status, 0, result.stderr || result.stdout)
   for (const file of checked) assert.equal(read(directory, file), 'export const value = 1\n', file)
-  for (const file of generated) assert.equal(read(directory, file), source)
+  for (const file of generated) assert.equal(read(directory, file), source, file)
 })
 
 test('truncated results include distinct rules and share space across files', (t) => {

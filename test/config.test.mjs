@@ -3,26 +3,6 @@ import test from 'node:test'
 
 import { createOxfmtConfig, createOxlintConfig } from '../dist/index.js'
 
-const COMMON_GENERATED_IGNORES = [
-  '**/.next/**',
-  '**/.nuxt/**',
-  '**/.svelte-kit/**',
-  '**/.astro/**',
-  '**/.react-router/**',
-  '**/.turbo/**',
-  '**/.nx/**',
-  '**/.vite/**',
-  '**/.parcel-cache/**',
-  '**/.vercel/**',
-  '**/.netlify/**',
-  '**/.wrangler/**',
-  '**/playwright-report/**',
-  '**/test-results/**',
-  '**/*.gen.*',
-  '**/__generated__/**',
-  '**/next-env.d.ts'
-]
-
 test('Oxlint provides strict framework defaults while consumer values win', () => {
   const override = { files: ['special/**'], rules: { eqeqeq: 'off' } }
   const config = createOxlintConfig({
@@ -100,14 +80,4 @@ test('Oxfmt preserves the house style while final options win', () => {
     config.ignorePatterns.includes('**/{fixtures,__fixtures__,mocks}/**/*.{json,json5,jsonc,yaml,yml,html,md,mdx}')
   )
   assert.equal(createOxfmtConfig().sortTailwindcss, false)
-})
-
-test('lint and formatting ignore common generated repository output', () => {
-  const lintIgnores = createOxlintConfig().ignorePatterns
-  const formatIgnores = createOxfmtConfig().ignorePatterns
-
-  for (const pattern of COMMON_GENERATED_IGNORES) {
-    assert.ok(lintIgnores.includes(pattern), `missing Oxlint ignore: ${pattern}`)
-    assert.ok(formatIgnores.includes(pattern), `missing Oxfmt ignore: ${pattern}`)
-  }
 })
